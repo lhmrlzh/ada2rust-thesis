@@ -1,0 +1,9 @@
+[workspace]
+members = [
+  "crates/lexer",
+  "crates/parser",
+  "crates/ir",
+  "crates/analyzer",
+  "crates/transpile",
+  "crates/cli",
+]
