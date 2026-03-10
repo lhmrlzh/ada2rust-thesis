@@ -1,0 +1,8 @@
+edition = "2024"
+max_width = 120
+hard_tabs = false
+tab_spaces = 4
+
+# 闭包和长表达式配置
+fn_single_line = false
+overflow_delimited_expressions = true

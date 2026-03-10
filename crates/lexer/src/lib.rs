@@ -7,6 +7,8 @@ pub mod types;
 
 #[cfg(test)]
 mod tests {
+    use crate::chars::EOF;
+
     use super::*;
 
     #[test]
@@ -38,7 +40,8 @@ mod tests {
             println!("--------- Test -----------");
             let mut source_chars: Vec<char> = source.chars().collect();
             source_chars.extend(std::iter::repeat('\0').take(8));
-            let mut lexer = lexer::Lexer::new(&source_chars);
+            let mut lexer = lexer::Lexer::new();
+            lexer.init(source_chars);
 
             lexer.nlit();
         }
@@ -78,13 +81,64 @@ mod tests {
             println!("--------- Test -----------");
             let mut source_chars: Vec<char> = source.chars().collect();
             source_chars.extend(std::iter::repeat('\0').take(8));
-            let mut lexer = lexer::Lexer::new(&source_chars);
+            let mut lexer = lexer::Lexer::new();
+            lexer.init(source_chars);
 
             lexer.slit();
 
             let token = lexer.get_token();
             println!("token   : {}", token);
             println!("expected: {}", result);
+        }
+    }
+
+    #[test]
+    fn simple_test() {
+        let sources = [r#"X'Length"#];
+
+        let results = ["X'Length"];
+
+        for (&source, &result) in sources.iter().zip(results.iter()) {
+            println!("--------- Test -----------");
+            let mut source_chars: Vec<char> = source.chars().collect();
+            source_chars.extend(std::iter::repeat(EOF).take(8));
+            let mut lexer = lexer::Lexer::new();
+            lexer.init(source_chars);
+
+            loop {
+                lexer.scan();
+
+                let token = lexer.get_token();
+                if matches!(token, token::Token::Eof) {
+                    break;
+                }
+                println!("token: {}", lexer.get_token());
+            }
+        }
+    }
+
+    #[test]
+    fn simple_test_2() {
+        let sources = [r#"and or not xor mod "#];
+
+        let results = ["X'Length"];
+
+        for (&source, &result) in sources.iter().zip(results.iter()) {
+            println!("--------- Test -----------");
+            let mut source_chars: Vec<char> = source.chars().collect();
+            source_chars.extend(std::iter::repeat(EOF).take(8));
+            let mut lexer = lexer::Lexer::new();
+            lexer.init(source_chars);
+
+            loop {
+                lexer.scan();
+
+                let token = lexer.get_token();
+                if matches!(token, token::Token::Eof) {
+                    break;
+                }
+                println!("token: {}", lexer.get_token());
+            }
         }
     }
 }

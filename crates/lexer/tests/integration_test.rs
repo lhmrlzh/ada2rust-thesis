@@ -59,7 +59,8 @@ fn scan_test() {
 
         let mut source_chars: Vec<char> = content.chars().collect();
         source_chars.extend(std::iter::repeat(chars::EOF).take(8));
-        let mut lexer = lexer::Lexer::new(&source_chars);
+        let mut lexer = lexer::Lexer::new();
+        lexer.init(source_chars);
 
         let _ = writeln!(writer, "========= Test file: {:?} =========", path);
 
@@ -67,10 +68,10 @@ fn scan_test() {
         loop {
             lexer.scan();
             let token = lexer.get_token();
-            if matches!(token, token::TokenKind::Eof) {
+            if matches!(token, token::Token::Eof) {
                 break;
             }
-            if matches!(token, token::TokenKind::EndOfLine) {
+            if matches!(token, token::Token::EndOfLine) {
                 let _ = writeln!(writer);
                 continue;
             }

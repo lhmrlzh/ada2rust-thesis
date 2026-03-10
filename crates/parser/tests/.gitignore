@@ -1,0 +1,11 @@
+# Ignore all files
+*
+# Ignore hidden files
+.*
+# But keep this .gitignore
+!.gitignore
+
+# 测试目录文件
+!fixtures
+!fixtures/*
+!integration_test.rs

@@ -8,7 +8,7 @@ procedure Array_Example is
    My_Array : Int_Array := (1, 2, 3, 4, 5);
 
 begin
-   -- 遍历数组并输出每个元素
+   --  遍历数组并输出每个元素
    for I in 1..5 loop
       Put_Line ("Element" & Integer'Image(My_Array(I)));
    end loop;

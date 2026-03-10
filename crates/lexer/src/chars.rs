@@ -1,9 +1,9 @@
 /* 制表符 */
-pub const CR: char = '\r';
-pub const LF: char = '\n';
-pub const FF: char = '\u{000C}';
-pub const VT: char = '\u{000B}';
 pub const HT: char = '\t';
+pub const LF: char = '\n';
+pub const VT: char = '\u{000B}';
+pub const FF: char = '\u{000C}';
+pub const CR: char = '\r';
 /* 文件末尾 */
 pub const EOF: char = '\u{001A}';
 /* 退出 */
