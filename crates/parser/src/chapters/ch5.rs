@@ -117,20 +117,9 @@ impl Parser {
             let mut statement_required = ss_flags.sreq;
             let mut declaration_found = false;
 
-            /*
-            --  Flag error if Statement_Required flag set
-            */
-            // [x]
-            #[inline]
-            fn test_statement_required(statement_required: bool) {
-                if statement_required {
-                    eprintln!("statement expected")
-                }
-            }
-
             loop {
                 while matches!(s.get_token(), Token::Semicolon) {
-                    eprintln!("unexpected semicolon ignored");
+                    s.error_msg("unexpected semicolon ignored".to_string());
                     s.scan(); // 跳过 ;
                 }
 
@@ -165,15 +154,15 @@ impl Parser {
                     |s| {
                         match s.get_token() {
                             Token::End | Token::Eof => {
-                                test_statement_required(statement_required);
+                                s.test_statement_required(statement_required);
                                 break_flag = true;
                             }
                             Token::Elsif => {
                                 if ss_flags.eftm || s.get_start_column() < s.scope_stack.top().unwrap().ecol {
-                                    test_statement_required(statement_required);
+                                    s.test_statement_required(statement_required);
                                     break_flag = true;
                                 } else {
-                                    eprintln!("ELSIF not allowed here");
+                                    s.error_msg("ELSIF not allowed here".to_string());
                                     s.scan(); // 跳过 ELSIF
                                     s.scope_exec(|s| {
                                         let _junk = s.expression_no_right_paren();
@@ -185,18 +174,18 @@ impl Parser {
                             }
                             Token::Else => {
                                 if ss_flags.eltm || s.get_start_column() < s.scope_stack.top().unwrap().ecol {
-                                    test_statement_required(statement_required);
+                                    s.test_statement_required(statement_required);
                                     break_flag = true;
                                 } else {
-                                    eprintln!("ELSE not allowed here");
+                                    s.error_msg("ELSE not allowed here".to_string());
                                     s.scan(); // 跳过 ELSE
                                     statement_required = false;
                                 }
                             }
                             Token::Exception => {
-                                test_statement_required(statement_required);
+                                s.test_statement_required(statement_required);
                                 if !ss_flags.extm && s.get_start_column() >= s.scope_stack.top().unwrap().ecol {
-                                    eprintln!("exception handler not permitted here");
+                                    s.error_msg("exception handler not permitted here".to_string());
                                     s.scan(); // 跳过 EXCEPTION
                                     s.scope_exec(|s| {
                                         let _junk = s.exception_handlers();
@@ -207,10 +196,10 @@ impl Parser {
                             }
                             Token::Or => {
                                 if ss_flags.ortm || s.get_start_column() < s.scope_stack.top().unwrap().ecol {
-                                    test_statement_required(statement_required);
+                                    s.test_statement_required(statement_required);
                                     break_flag = true;
                                 } else {
-                                    eprintln!("OR not allowed here");
+                                    s.error_msg("OR not allowed here".to_string());
                                     s.scan(); // 跳过 OR
                                     statement_required = false;
                                 }
@@ -229,10 +218,10 @@ impl Parser {
                             }
                             Token::When | Token::Others => {
                                 if ss_flags.whtm || s.get_start_column() < s.scope_stack.top().unwrap().ecol {
-                                    test_statement_required(statement_required);
+                                    s.test_statement_required(statement_required);
                                     break_flag = true;
                                 } else {
-                                    eprintln!("WHEN not allowed here");
+                                    s.error_msg("WHEN not allowed here".to_string());
                                     s.scan(); // 跳过 WHEN 或者 OTHERS
                                     s.scope_exec(|s| {
                                         let _junk = s.discrete_choice_list();
@@ -243,9 +232,8 @@ impl Parser {
                                 }
                             }
                             Token::Identifier(name) => {
-                                let name = name.clone();
+                                let block_label = name.clone();
                                 let id_node = s.new_node(AstNode::Identifier(name.clone()), s.get_token_loc());
-                                let block_label = name;
                                 let mut scan_state_label = s.save_scan_state(); // 位于 identifier
                                 s.scan(); // 跳过 identifier
                                 match s.get_token() {
@@ -264,7 +252,7 @@ impl Parser {
                                             && block_label.eq_ignore_ascii_case("go")
                                             && token.get_name().eq_ignore_ascii_case("to") =>
                                     {
-                                        eprintln!("goto is one word");
+                                        s.error_msg("goto is one word".to_string());
                                         s.remove_node(id_node);
                                         statement_list.push(s.goto_statement()?);
                                         statement_required = false;
@@ -284,7 +272,7 @@ impl Parser {
                                             let scan_state = s.save_scan_state(); // 位于 identifier
                                             s.scan(); // 跳过 identifier
                                             if matches!(s.get_token(), Token::Colon) {
-                                                eprintln!("only one label allowed on block or loop");
+                                                s.error_msg("only one label allowed on block or loop".to_string());
                                                 s.scan(); // 跳过 :
                                                 scan_state_label = scan_state;
                                             } else {
@@ -306,20 +294,28 @@ impl Parser {
                                             }
                                             _ => {
                                                 s.remove_node(id_node);
-                                                eprintln!("loop or block statement must follow label")
+                                                s.error_msg("loop or block statement must follow label".to_string())
                                             }
                                         }
                                         statement_required = false;
                                     }
                                     token if token.is_token_class_namext() => {
+                                        // 保存 Identifier 节点上已认领的前置注释，
+                                        // remove_node 之后重新注入 pending_leading_comments
+                                        let saved_comments: Vec<String> = s
+                                            .node_table
+                                            .get_metadata(id_node)
+                                            .map(|m| m.leading_comments.clone())
+                                            .unwrap_or_default();
                                         s.remove_node(id_node);
+                                        s.pending_leading_comments = saved_comments;
                                         s.restore_scan_state(scan_state_label); // 回到 identifier
                                         let _ = s.scope_exec_throw(|s| {
                                             let (name_node, nodes_created) =
                                                 s.scope_exec_throw_without_commit(|s| s.name())?;
 
                                             while matches!(s.get_token(), Token::RightParen) {
-                                                eprintln!("extra right paren");
+                                                s.error_msg("extra right paren".to_string());
                                                 s.scan(); // 跳过 )
                                             }
 
@@ -350,7 +346,7 @@ impl Parser {
                                                             AstNode::Identifier(_) | AstNode::SelectedComponent { .. }
                                                         ) =>
                                                 {
-                                                    eprintln!("\"/\" should be \".\"");
+                                                    s.error_msg("\"/\" should be \".\"".to_string());
                                                     s.remove_nodes_from_table(nodes_created);
                                                     return Err(ParseError::Resync);
                                                 }
@@ -411,7 +407,7 @@ impl Parser {
                                 let name_node = s.name()?;
 
                                 if matches!(s.get_token(), Token::Apostrophe) {
-                                    eprintln!("apostrophe illegal here");
+                                    s.error_msg("apostrophe illegal here".to_string());
                                     return Err(ParseError::Resync);
                                 }
 
@@ -502,7 +498,7 @@ impl Parser {
                                 if s.get_token().is_token_class_declk() {
                                     s.junk_declaration(&mut declaration_found, &mut statement_list);
                                 } else {
-                                    eprintln!("statement expected");
+                                    s.error_msg("statement expected".to_string());
                                     return Err(ParseError::Resync);
                                 }
                             }
@@ -527,6 +523,18 @@ impl Parser {
         })
     }
 
+
+    /*
+    --  Flag error if Statement_Required flag set
+    */
+    // [x]
+    #[inline]
+    fn test_statement_required(&mut self, statement_required: bool) {
+        if statement_required {
+            self.error_msg("statement expected".to_string())
+        }
+    }
+
     /*
     --  Procedure called to handle error of declaration encountered in
     --  statement sequence.
@@ -534,7 +542,7 @@ impl Parser {
     // [x]
     fn junk_declaration(&mut self, declaration_found: &mut bool, stmt_list: &mut Vec<NodeId>) {
         if !(*declaration_found) {
-            eprintln!("declarations must come before BEGIN");
+            self.error_msg("declarations must come before BEGIN".to_string());
             *declaration_found = true
         }
         self.skip_declaration(stmt_list);
@@ -558,10 +566,9 @@ impl Parser {
     // [x]
     pub fn statement_name(&mut self, name: NodeId) -> NodeId {
         self.scope_exec(|s| {
-            let name_node = s.get_node_mut(name).unwrap();
-            match name_node {
+            match s.get_node_mut(name).unwrap() {
                 AstNode::IndexedComponent { prefix, expressions } => {
-                    *name_node = AstNode::ProcedureCallStatement {
+                    *s.get_node_mut(name).unwrap() = AstNode::ProcedureCallStatement {
                         name: *prefix,
                         parameter_associations: std::mem::take(expressions),
                     };
@@ -571,7 +578,7 @@ impl Parser {
                     name: fname,
                     parameter_associations: params_list,
                 } => {
-                    *name_node = AstNode::ProcedureCallStatement {
+                    *s.get_node_mut(name).unwrap() = AstNode::ProcedureCallStatement {
                         name: *fname,
                         parameter_associations: std::mem::take(params_list),
                     };
@@ -735,7 +742,7 @@ impl Parser {
                 let cond = s.condition();
 
                 if matches!(s.get_token(), Token::Arrow) {
-                    eprintln!("THEN expected");
+                    s.error_msg("THEN expected".to_string());
                     s.scan(); // 跳过 =>
                     s.scope_stack.pop(); // 清理域栈顶
                     return Err(ParseError::Resync);
@@ -743,7 +750,7 @@ impl Parser {
 
                 cond
             } else {
-                eprintln!("no IF for this THEN");
+                s.error_msg("no IF for this THEN".to_string());
                 NodeId::ERROR
             };
 
@@ -758,7 +765,7 @@ impl Parser {
                 match s.get_token() {
                     Token::Elsif => {
                         if !else_statements.is_empty() {
-                            eprintln!("ELSIF cannot appear after ELSE");
+                            s.error_msg("ELSIF cannot appear after ELSE".to_string());
                         }
                         s.scan(); // 跳过 ELSIF
                         elsif_parts.push(s.elsif_part());
@@ -766,11 +773,11 @@ impl Parser {
                     Token::Else => {
                         s.scan(); // 跳过 ELSE
                         if s.else_should_be_elsif() {
-                            eprintln!("ELSE should be ELSIF");
+                            s.error_msg("ELSE should be ELSIF".to_string());
                             elsif_parts.push(s.elsif_part());
                         } else {
                             if !else_statements.is_empty() {
-                                eprintln!("Only one ELSE part allowed");
+                                s.error_msg("Only one ELSE part allowed".to_string());
                                 else_statements.extend(s.sequence_of_statements(SSRec::EFTM_ELTM_SREQ));
                             } else {
                                 else_statements = s.sequence_of_statements(SSRec::EFTM_ELTM_SREQ);
@@ -865,7 +872,7 @@ impl Parser {
     pub fn condition(&mut self) -> NodeId {
         let cond = self.expression_no_right_paren();
         while matches!(self.get_token(), Token::ColonEqual) {
-            eprintln!("\":=\" should be \"=\"");
+            self.error_msg("\":=\" should be \"=\"".to_string());
             self.scan(); // 跳过 :=
             self.scope_exec(|s| {
                 let _junk = s.expression_no_right_paren();
@@ -930,7 +937,7 @@ impl Parser {
                     }
                     _ => {
                         if !s.token_is_at_start_of_line() || s.get_start_column() > s.scope_stack.top().unwrap().ecol {
-                            eprintln!("WHEN (case statement alternative) expected");
+                            s.error_msg("WHEN (case statement alternative) expected".to_string());
                             let error_loc = s.get_scan_loc();
                             s.scope_exec(|s| {
                                 let _junk = s.sequence_of_statements(SSRec::WHTM);
@@ -957,7 +964,7 @@ impl Parser {
                 }
                 case_node
             } else {
-                eprintln!("WHEN expected, must have at least one alternative in case");
+                s.error_msg("WHEN expected, must have at least one alternative in case".to_string());
                 s.scope_clean_up(); // 清理所有节点
                 NodeId::ERROR
             }
@@ -1102,7 +1109,7 @@ impl Parser {
             );
 
             if loop_for_flag && matches!(s.get_token(), Token::Semicolon) {
-                eprintln!("LOOP belongs here, not before FOR");
+                s.error_msg("LOOP belongs here, not before FOR".to_string());
                 s.scope_stack.pop(); // 清理域栈顶
                 s.scope_clean_up(); // 清理所有节点
                 NodeId::ERROR
@@ -1173,7 +1180,7 @@ impl Parser {
             );
 
             if loop_while_flag && matches!(s.get_token(), Token::Semicolon) {
-                eprintln!("LOOP belongs here, not before WHILE");
+                s.error_msg("LOOP belongs here, not before WHILE".to_string());
                 s.scope_stack.pop(); // 清理域栈顶
                 s.scope_clean_up(); // 清理所有节点
                 NodeId::ERROR
@@ -1229,7 +1236,7 @@ impl Parser {
 
                 match s.get_token() {
                     Token::LeftParen => {
-                        eprintln!("subscripted loop parameter not allowed");
+                        s.error_msg("subscripted loop parameter not allowed".to_string());
                         s.restore_scan_state(scan_state);
                         s.scope_exec_throw(|s| {
                             let _junk = s.name()?;
@@ -1238,7 +1245,7 @@ impl Parser {
                         })?;
                     }
                     Token::Dot => {
-                        eprintln!("selected loop parameter not allowed");
+                        s.error_msg("selected loop parameter not allowed".to_string());
                         s.restore_scan_state(scan_state);
                         s.scope_exec_throw(|s| {
                             let _junk = s.name()?;
@@ -1601,7 +1608,7 @@ impl Parser {
                                 AstNode::TaskBody { .. } => "missing BEGIN for task body",
                                 _ => unreachable!(),
                             };
-                            eprintln!("{}", msg);
+                            s.error_msg(format!("{}", msg));
 
                             handled_stmt_seq = if !s.missing_begin_msg.is_empty() && matches!(s.get_token(), Token::End)
                             {
@@ -1619,7 +1626,7 @@ impl Parser {
             let bad_is_detected = if let Some(scope) = s.scope_stack.get_discarded(s.scope_stack.len())
                 && scope.etyp == SSEndType::BadIs
             {
-                eprintln!("IS should be \";\"");
+                s.error_msg("IS should be \";\"".to_string());
                 true
             } else {
                 false
@@ -1672,12 +1679,12 @@ impl Parser {
         self.tf_then(); // 检查 THEN
 
         while matches!(self.get_token(), Token::Then) {
-            eprintln!("redundant THEN");
+            self.error_msg("redundant THEN".to_string());
             self.tf_then(); // 跳过 THEN
         }
 
         if matches!(self.get_token(), Token::And | Token::Or) {
-            eprintln!("unexpected logical operator");
+            self.error_msg("unexpected logical operator".to_string());
             self.scan(); // 跳过 AND 或者 OR
 
             match (self.get_prev_token(), self.get_token()) {

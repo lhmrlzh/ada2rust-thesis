@@ -22,7 +22,7 @@ procedure Edge_Cases is
    LastVal : constant Integer := Integer'Last;
    
    -- 连续的运算符
-   D : Integer := 1 + - 2;  -- 一元负号
+   D : Integer := 1 + (- 2);  -- 一元负号
    
    -- 范围表达式
    subtype SmallInt is Integer range 1 .. 100;

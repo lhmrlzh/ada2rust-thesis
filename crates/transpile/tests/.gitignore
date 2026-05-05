@@ -1,0 +1,20 @@
+# Ignore all files
+*
+# Ignore hidden files
+.*
+# But keep this .gitignore
+!.gitignore
+
+# 测试目录文件
+!fixtures
+!fixtures/**
+!scripts
+!scripts/**
+
+!mvp_integration_test.rs
+!runtime_exec_test.rs
+!output_verify_test.rs
+
+# 测试输出
+output
+output/**

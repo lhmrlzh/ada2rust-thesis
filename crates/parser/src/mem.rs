@@ -62,7 +62,10 @@ pub struct NodeEntry {
 
 pub struct NodeStore {
     entries: Vec<NodeEntry>,
+    #[cfg(feature = "recycle-nodes")]
     free_list: Vec<usize>, // 被删除的index
+    #[cfg(not(feature = "recycle-nodes"))]
+    removed_count: usize, // 被删除的节点总数（仅统计用）
 }
 
 impl NodeStore {
@@ -70,30 +73,38 @@ impl NodeStore {
     pub fn new() -> Self {
         NodeStore {
             entries: Vec::new(),
+            #[cfg(feature = "recycle-nodes")]
             free_list: Vec::new(),
+            #[cfg(not(feature = "recycle-nodes"))]
+            removed_count: 0,
         }
     }
 
     /// 添加节点，自动分配ID
     #[inline]
     pub fn add(&mut self, node: AstNode) -> NodeId {
-        let (index, generation) = if let Some(index) = self.free_list.pop() {
-            // 重用已删除的ID，递增generation
-            let generation = self.entries[index].generation.wrapping_add(1);
-            self.entries[index].generation = generation;
-            (index, generation)
-        } else {
-            // 新的ID
-            let index = self.entries.len();
-            self.entries.push(NodeEntry {
-                node,
-                metadata: AstNodeMetadata::default(),
-                generation: 0,
-            });
-            (index, 0)
-        };
+        #[cfg(feature = "recycle-nodes")]
+        if let Some(index) = self.free_list.pop() {
+            // 重用已删除的ID，generation 已在 remove 时递增过
+            self.entries[index].node = node;
+            self.entries[index].metadata = AstNodeMetadata::default();
+            return NodeId {
+                index,
+                generation: self.entries[index].generation,
+            };
+        }
 
-        NodeId { index, generation }
+        // 新的ID
+        let index = self.entries.len();
+        self.entries.push(NodeEntry {
+            node,
+            metadata: AstNodeMetadata::default(),
+            generation: 0,
+        });
+        NodeId {
+            index,
+            generation: 0,
+        }
     }
 
     /// 检查ID是否有效（未被重用）
@@ -143,16 +154,21 @@ impl NodeStore {
         }
     }
 
-    /// 删除节点，将index加入free_list
+    /// 删除节点，将index加入free_list（回收版）或递增removed_count（不回收版）
     #[inline]
-    pub fn remove(&mut self, id: NodeId) -> Option<AstNode> {
+    pub fn remove(&mut self, id: NodeId) -> bool {
         if self.is_valid(id) {
-            let node = std::mem::take(&mut self.entries[id.index].node);
+            self.entries[id.index].generation += 1;
             self.entries[id.index].metadata = AstNodeMetadata::default();
-            self.free_list.push(id.index);
-            Some(node)
+
+            #[cfg(feature = "recycle-nodes")]
+            { self.free_list.push(id.index); }
+            #[cfg(not(feature = "recycle-nodes"))]
+            { self.removed_count += 1; }
+
+            true
         } else {
-            None
+            false
         }
     }
 
@@ -160,7 +176,36 @@ impl NodeStore {
     #[inline]
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.free_list.clear();
+        #[cfg(feature = "recycle-nodes")]
+        { self.free_list.clear(); }
+        #[cfg(not(feature = "recycle-nodes"))]
+        { self.removed_count = 0; }
+    }
+
+    /// 当前已分配的总槽位数（包括空洞）
+    #[inline]
+    pub fn total_slots(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 实际存活的节点数（排除空洞）
+    #[inline]
+    pub fn live_count(&self) -> usize {
+        #[cfg(feature = "recycle-nodes")]
+        { self.entries.len() - self.free_list.len() }
+
+        #[cfg(not(feature = "recycle-nodes"))]
+        { self.entries.len() - self.removed_count }
+    }
+
+    /// 回收列表中的空洞数
+    #[inline]
+    pub fn hole_count(&self) -> usize {
+        #[cfg(feature = "recycle-nodes")]
+        { self.free_list.len() }
+
+        #[cfg(not(feature = "recycle-nodes"))]
+        { self.removed_count }
     }
 }
 
@@ -210,5 +255,13 @@ impl ErrorMsgStore {
         } else {
             ErrorMsgId::EMPTY
         }
+    }
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.err_msgs.len()
+    }
+    #[inline]
+    pub fn all(&self) -> &Vec<String> {
+        &self.err_msgs
     }
 }

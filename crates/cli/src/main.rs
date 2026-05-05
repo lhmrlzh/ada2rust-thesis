@@ -1,5 +1,9 @@
 use lexer::chars;
+
 use parser::parser::Parser;
+
+use transpile::mvp::mvp::MvpGenerator;
+
 use std::env;
 use std::fs;
 use std::io;
@@ -44,11 +48,14 @@ fn main() -> io::Result<()> {
     println!("[+] Parse completed!");
     println!("[+] Result NodeId: {:?}", result);
 
-    // TODO: 后续可以添加：
-    // - AST 的遍历和输出
-    // - 语义分析 (analyzer)
-    // - 中间表示生成 (ir)
-    // - 代码生成 (transpile)
+    // 代码生成 MVP
+    println!("\n[*] Starting MVP code generation...");
+    let generated = MvpGenerator::generate(&parser, result);
+
+    println!("[+] Generated Rust code:");
+    println!("==========================================");
+    println!("{}", generated.source);
+    println!("==========================================");
 
     Ok(())
 }

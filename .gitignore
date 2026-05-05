@@ -1,46 +1,16 @@
-# 默认忽略除指定外的所有内容
-*
-.*
-
-# Git配置
-!.gitignore
-!.gitattributes
-
-# Cargo项目文件
-!Cargo.toml
-!Cargo.lock
-!rust-toolchain.toml
-!rustfmt.toml
-
-# 源代码
-!crates/
-!crates/**
-
-# 文档
-!docs/
-!docs/**
-!*.md
-
-# 脚本和配置
-!*.sh
-!Makefile
-!*.json
-
-# 各目录内的.gitignore配置
-!crates/**/.gitignore
-!docs/**/.gitignore
-
-# 但明确忽略根目录的build产物
+# 构建产物
 target/
-debug/
-build/obj/
 
-# crates内部的编译产物由crates/.gitignore控制
-
-# Rust临时文件
+# Rust 临时文件
 **/*.rs.bk
 *.pdb
 
 # 系统和编辑器
 .DS_Store
 *.log
+
+# IDE
+.vscode/
+.claude/
+.zed/
+.codex/

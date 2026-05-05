@@ -3,8 +3,7 @@ use lexer::token::{Token, TokenKind};
 
 use crate::error::ParseError;
 use crate::mem::{ErrorMsgId, NodeId};
-use crate::mode::Mode;
-use crate::node::AstNode;
+use crate::node::{AstNode, Mode};
 use crate::parser::Parser;
 use crate::scope::{SSEndType, Scope};
 use crate::utils::IdCheck;
@@ -57,7 +56,7 @@ impl Parser {
             let scan_state = self.save_scan_state(); // 位于 ;
             self.scan(); // 跳过 ;
             if matches!(self.get_token(), Token::Return) {
-                eprintln!("Unexpected semicolon ignored");
+                self.error_msg("Unexpected semicolon ignored".to_string());
             } else {
                 self.restore_scan_state(scan_state);
             }
@@ -127,7 +126,6 @@ impl Parser {
     --  Error recovery: cannot raise Error_Resync
     */
     // [x]
-    // [x]
     pub fn subprogram(&mut self, pf_flags: PfRec) -> Result<NodeId, ParseError> {
         let res = self.scope_exec_throw(|s| {
             let mut fproc_sloc = s.get_token_loc();
@@ -154,7 +152,7 @@ impl Parser {
                 if let AstNode::DefiningOperatorSymbol(_) = s.get_node(node).unwrap()
                     && s.scope_stack.len() == 1
                 {
-                    eprintln!("operator symbol not allowed at library level");
+                    s.error_msg("operator symbol not allowed at library level".to_string());
 
                     // TBD：此处忽略了 entity 逻辑 [par-ch6.adb:170-186]
                 }
@@ -167,7 +165,7 @@ impl Parser {
             s.scope_stack.top_mut().unwrap().labl = name_node;
 
             if matches!(s.get_token(), Token::Colon) {
-                eprintln!("redundant colon ignored");
+                s.error_msg("redundant colon ignored".to_string());
                 s.scan(); // 跳过 :
             }
 
@@ -177,7 +175,7 @@ impl Parser {
 
                 if matches!(s.get_token(), Token::New) {
                     if !pf_flags.gins {
-                        eprintln!("generic instantation not allowed here!");
+                        s.error_msg("generic instantation not allowed here!".to_string());
                     }
 
                     s.scan(); // 跳过 NEW
@@ -229,7 +227,7 @@ impl Parser {
                 s.check_junk_semicolon_before_return();
                 let return_node = if matches!(s.get_token(), Token::Return) {
                     if !is_func {
-                        eprintln!("PROCEDURE should be FUNCTION");
+                        s.error_msg("PROCEDURE should be FUNCTION".to_string());
                         is_func = true;
                     }
 
@@ -266,9 +264,9 @@ impl Parser {
 
                 if matches!(s.get_token(), Token::When) {
                     if is_func {
-                        eprintln!("barrier not allowed on function, only on entry");
+                        s.error_msg("barrier not allowed on function, only on entry".to_string());
                     } else {
-                        eprintln!("barrier not allowed on procedure, only on entry");
+                        s.error_msg("barrier not allowed on procedure, only on entry".to_string());
                     }
 
                     s.scan(); // 跳过 WHEN
@@ -287,13 +285,13 @@ impl Parser {
                     s.scan(); // 跳过 ;
 
                     if matches!(s.get_token(), Token::Is) {
-                        eprintln!("unexpected semicolon ignored");
+                        s.error_msg("unexpected semicolon ignored".to_string());
                         s.t_is(); // 检查 IS
                         scan_body = true;
                     } else if matches!(s.get_token(), Token::Begin)
                         && s.get_start_column() >= s.scope_stack.top().unwrap().ecol
                     {
-                        eprintln!("\";\" should be IS!");
+                        s.error_msg("\";\" should be IS!".to_string());
                         scan_body = true;
                     } else {
                         scan_decl = true;
@@ -305,7 +303,7 @@ impl Parser {
                     match s.get_token() {
                         Token::Renames => {
                             if !pf_flags.rnam {
-                                eprintln!("renaming declaration not allowed here!");
+                                s.error_msg("renaming declaration not allowed here!".to_string());
                             }
 
                             let rename_sloc = s.get_token_loc();
@@ -324,14 +322,13 @@ impl Parser {
                             s.t_is(); // 检查 IS
 
                             if matches!(s.get_token(), Token::Box) {
-                                eprintln!("ABSTRACT expected");
+                                s.error_msg("ABSTRACT expected".to_string());
                                 *s.get_token_mut() = Token::Abstract;
                             }
 
                             match s.get_token() {
                                 Token::Abstract => {
                                     let absdec_sloc = s.get_token_loc();
-                                    s.scope_stack.pop();
                                     s.scan(); // 跳过 ABSTRACT
                                     s.tf_semicolon(); // 检查 ;
                                     Ok(Some(s.new_node(
@@ -342,7 +339,7 @@ impl Parser {
                                     )))
                                 }
                                 Token::New => {
-                                    eprintln!("formal part not allowed in instantiation");
+                                    s.error_msg("formal part not allowed in instantiation".to_string());
                                     s.scope_clean_up(); // 清除前面扫出的节点
                                     s.scan(); // 跳过 NEW
 
@@ -377,7 +374,7 @@ impl Parser {
                             }
                         }
                         _ => {
-                            eprintln!("missing \";\"");
+                            s.error_msg("missing \";\"".to_string());
                             scan_decl = true;
                             Ok(None)
                         }
@@ -412,16 +409,16 @@ impl Parser {
 
             if scan_body {
                 if !pf_flags.pbod {
-                    eprintln!("subprogram body not allowed here!");
+                    s.error_msg("subprogram body not allowed here!".to_string());
                 }
 
                 if s.separate_present() {
                     if !pf_flags.stub {
-                        eprintln!("body stub not allowed here!");
+                        s.error_msg("body stub not allowed here!".to_string());
                     }
 
                     if matches!(s.get_node(name_node).unwrap(), AstNode::DefiningOperatorSymbol(_)) {
-                        eprintln!("operator symbol cannot be used as subunit name");
+                        s.error_msg("operator symbol cannot be used as subunit name".to_string());
                     }
 
                     s.scan(); // 跳过 SEPARATE
@@ -555,7 +552,7 @@ impl Parser {
                     ))
                 }
                 _ => {
-                    eprintln!("subprogram specification expected");
+                    s.error_msg("subprogram specification expected".to_string());
                     Err(ParseError::Resync)
                 }
             }
@@ -672,7 +669,7 @@ impl Parser {
         match self.get_token() {
             Token::OperatorSymbol(_) => self.defining_operator_symbol(),
             Token::StringLiteral(_) => {
-                eprintln!("invalid operator name");
+                self.error_msg("invalid operator name".to_string());
                 self.scan(); // 跳过 junk
                 NodeId::ERROR
             }
@@ -709,7 +706,7 @@ impl Parser {
                     Ok(ident_node)
                 } else {
                     if s.scope_stack.len() > 1 {
-                        eprintln!("child unit allowed only at library level");
+                        s.error_msg("child unit allowed only at library level".to_string());
                         return Err(ParseError::Resync);
                     }
 
@@ -907,7 +904,7 @@ impl Parser {
 
                                 // 不允许函数形式的形参
                                 if matches!(s.get_token(), Token::Procedure | Token::Function) {
-                                    eprintln!("formal subprogram parameter not allowed");
+                                    s.error_msg("formal subprogram parameter not allowed".to_string());
                                     s.scan(); // 跳过 PROCEDURE 或者 FUNCTION
 
                                     s.scope_exec(|s| {
@@ -932,7 +929,7 @@ impl Parser {
                             let expression = s.init_expr_opt(true);
                             specification_list.push(s.new_node(
                                 AstNode::ParameterSpecification {
-                                    defining_identifer: ident,
+                                    defining_identifier: ident,
                                     parameter_type,
                                     mode,
                                     expression,
@@ -969,12 +966,12 @@ impl Parser {
                         match s.get_token() {
                             Token::Is | Token::Return => {
                                 // formal_part 的 follow 集
-                                eprintln!("expected \")\" in place of \";\"");
+                                s.error_msg("expected \".to_string())\" in place of \";\"".to_string());
                                 break 'specification_loop;
                             }
                             token if token.is_token_class_declk() => {
                                 // 此时当前声明结束而未出现 ) ，即该formal_part不完整
-                                eprintln!("missing \")\"");
+                                s.error_msg("missing \".to_string())\"".to_string());
                                 s.restore_scan_state(scan_state);
                                 break 'specification_loop;
                             }
@@ -1045,7 +1042,7 @@ impl Parser {
         }
 
         if matches!(self.get_token(), Token::In) {
-            eprintln!("IN must preceed OUT in parameter mode");
+            self.error_msg("IN must preceed OUT in parameter mode".to_string());
             self.scan(); // 跳过 in
             mode |= 1;
         }

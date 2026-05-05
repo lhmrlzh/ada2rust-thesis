@@ -41,12 +41,39 @@ pub struct Parser {
     pub(crate) missing_begin_msg: ErrorMsgId,
     // 错误信息管理（仅用于临时设置是否启用错误输出）
     pub(crate) error_msg_activate: bool, // 控制是否启用错误输出
+    // 注释收集（由 scan() 内部处理，语法规则无感知）
+    pub(crate) pending_leading_comments: Vec<String>,
+    pub(crate) last_meaningful_line_start: usize,
+    pub(crate) last_significant_node_id: NodeId,
 }
 
 impl Parser {
     #[inline]
     pub fn scan(&mut self) {
-        self.lexer.scan();
+        loop {
+            self.lexer.scan();
+            let token = self.lexer.get_token();
+
+            if let Token::Comment(text) = token {
+                let comment_line = self.lexer.get_current_line_start();
+                if comment_line == self.last_meaningful_line_start
+                    && !self.last_significant_node_id.is_empty()
+                {
+                    // 同行注释 → 挂载到上一个节点的 trailing_inline
+                    if let Some(meta) = self.node_table.get_metadata_mut(self.last_significant_node_id) {
+                        meta.trailing_inline = Some(text.clone());
+                    }
+                } else {
+                    // 独立行注释 → 累积为下一个节点的 leading_comments
+                    self.pending_leading_comments.push(text.clone());
+                }
+                continue;
+            }
+
+            // 非注释 token：记录其行号，返回给调用方
+            self.last_meaningful_line_start = self.lexer.get_current_line_start();
+            return;
+        }
     }
     #[inline]
     pub fn save_scan_state(&self) -> ScanState {
@@ -80,6 +107,10 @@ impl Parser {
             missing_begin_msg: ErrorMsgId::EMPTY,
             // 错误信息管理
             error_msg_activate: true, // 默认激活错误信息
+            // 注释收集
+            pending_leading_comments: Vec::new(),
+            last_meaningful_line_start: NO_LOC,
+            last_significant_node_id: NodeId::EMPTY,
         }
     }
 
@@ -95,7 +126,18 @@ impl Parser {
         }
         let metadata = self.node_table.get_metadata_mut(id).unwrap();
         metadata.sloc = sloc;
+        metadata.leading_comments = std::mem::take(&mut self.pending_leading_comments);
+        self.last_significant_node_id = id;
         id
+    }
+
+    /// 取出当前未认领的前置注释，作为作用域节点的 trailing_block。
+    ///
+    /// 在解析到 `end`、`end if`、`end loop` 等闭合标记时调用。
+    /// 此时 pending_leading_comments 中残留的注释没有后续节点可认领，
+    /// 应归属到外层作用域节点。
+    pub fn take_trailing_block(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_leading_comments)
     }
 
     #[inline]
@@ -129,18 +171,6 @@ impl Parser {
     }
 
     /// 清空当前作用域并退出
-    ///
-    /// # Arguments
-    ///
-    /// - `&mut self` (`undefined`) - Describe this parameter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use crate::...;
-    ///
-    /// let _ = scope_abort();
-    /// ```
     #[inline]
     pub fn scope_abort(&mut self) {
         if let Some(current) = self.node_stack.pop() {
@@ -157,18 +187,16 @@ impl Parser {
     /// - `&mut self` (`undefined`) - Describe this parameter.
     ///
     /// # Examples
-    /// 1. 在返回时返回了一个与前面节点无关的节点，如`NodeId::EMPTY`，一般是额外的异常处理，
-    ///    即手动返回一个`NodeId:ERROR`来通知错误的情况，而不是抛出一个`Err(ParseError)`
-    ///    ```
-    ///    pub fn a(&mut self) {
-    ///        self.scope_exec(|s| {
-    ///            let expr = s.expression();
-    ///            s.scope_clean_up();
-    ///            NodeId::EMPTY
-    ///        })
-    ///    }
-    ///    
-    ///    ```
+    ///
+    /// 在返回时返回了一个与前面节点无关的节点，如`NodeId::EMPTY`，一般是额外的异常处理，
+    /// 即手动返回一个`NodeId:ERROR`来通知错误的情况，而不是抛出一个`Err(ParseError)`
+    /// ```ignore
+    /// self.scope_exec(|s| {
+    ///     let _expr = s.expression();
+    ///     s.scope_clean_up();
+    ///     NodeId::EMPTY
+    /// })
+    /// ```
     #[inline]
     pub fn scope_clean_up(&mut self) {
         if let Some(cur) = self.node_stack.last_mut() {
@@ -188,18 +216,18 @@ impl Parser {
     ///
     /// # Example
     /// 1. 用于显式地成功执行一个作用域，并将创建的节点提交到父节点去
-    ///    ```
-    ///    self.scope_exec(|s| {
-    ///        ...
-    ///    })
-    ///    ```
+    /// ```ignore
+    /// self.scope_exec(|s| {
+    ///     // parse something, create nodes
+    /// })
+    /// ```
     /// 2. 用于临时创建一个作用域以清理垃圾
-    ///    ```
-    ///    self.scope_exec(|s| {
-    ///        let _junk = s.expression();
-    ///        s.scope_clean_up();
-    ///    })
-    ///    ```  
+    /// ```ignore
+    /// self.scope_exec(|s| {
+    ///     let _junk = s.expression();
+    ///     s.scope_clean_up();
+    /// })
+    /// ```
     #[inline]
     pub fn scope_exec<F, T>(&mut self, f: F) -> T
     where
@@ -256,14 +284,6 @@ impl Parser {
     /// # Errors
     ///
     /// Describe possible errors.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use crate::...;
-    ///
-    /// let _ = scope_exec_with_handler();
-    /// ```
     ///
 
     /// 在一个scope内执行一次解析函数，自动处理成功/失败时的commit/abort
@@ -342,17 +362,12 @@ impl Parser {
     ///
     /// - `Vec<NodeId>` - Describe the return value.
     ///
-    /// # Examples
-    /// 1. 用于删除垃圾节点，流程是先保存当前状态，然后创建垃圾节点并清空后
-    ///    再恢复原始状态
-    ///    ```rust
-    ///    let state = self.save_scope_state();
-    ///    self.junk_node();
-    ///    ...
-    ///    self.scope_clean_up();
-    ///    self.restore_scope_state(state);
-    ///    ```
-    ///
+    /// ```ignore
+    /// let state = self.save_scope_state();
+    /// // parse speculative content...
+    /// self.scope_clean_up();
+    /// self.restore_scope_state(state);
+    /// ```
     #[inline]
     pub fn save_scope_state(&mut self) -> Vec<NodeId> {
         std::mem::take(self.node_stack.last_mut().unwrap())
@@ -368,13 +383,6 @@ impl Parser {
     /// - `&mut self` (`undefined`) - Describe this parameter.
     /// - `v` (`Vec<NodeId>`) - Describe this parameter.
     ///
-    /// # Examples
-    ///
-    /// ```
-    /// use crate::...;
-    ///
-    /// let _ = restore_scope_state();
-    /// ```
     #[inline]
     pub fn restore_scope_state(&mut self, v: Vec<NodeId>) {
         std::mem::replace(self.node_stack.last_mut().unwrap(), v);
@@ -389,13 +397,6 @@ impl Parser {
     /// - `&mut self` (`undefined`) - Describe this parameter.
     /// - `id` (`NodeId`) - 期望移除的节点id
     ///
-    /// # Examples
-    ///
-    /// ```
-    /// use crate::...;
-    ///
-    /// let _ = remove_node();
-    /// ```
     #[inline]
     pub fn remove_node(&mut self, id: NodeId) {
         self.node_table.remove(id);
@@ -417,6 +418,24 @@ impl Parser {
         for id in ids {
             self.node_table.remove(id);
         }
+    }
+
+    /// Arena 总槽位数（含空洞）
+    #[inline]
+    pub fn arena_total_slots(&self) -> usize {
+        self.node_table.total_slots()
+    }
+
+    /// Arena 存活节点数
+    #[inline]
+    pub fn arena_live_count(&self) -> usize {
+        self.node_table.live_count()
+    }
+
+    /// Arena 空洞数
+    #[inline]
+    pub fn arena_hole_count(&self) -> usize {
+        self.node_table.hole_count()
     }
 
     // parser自身属性
@@ -517,12 +536,28 @@ impl Parser {
         self.error_msgs.last_id()
     }
     #[inline]
+    pub fn error_count(&self) -> usize {
+        self.error_msgs.len()
+    }
+    #[inline]
+    pub fn error_messages(&self) -> &Vec<String> {
+        self.error_msgs.all()
+    }
+    #[inline]
     pub fn enable_error_msg(&mut self) {
         self.error_msg_activate = true;
     }
     #[inline]
     pub fn disable_error_msg(&mut self) {
         self.error_msg_activate = false;
+    }
+
+    /// Conditionally store an error message. Controlled by error_msg_activate.
+    #[inline]
+    pub fn error_msg(&mut self, msg: String) {
+        if self.error_msg_activate {
+            self.error_msgs.add(msg);
+        }
     }
 
     // lexer 相关属性

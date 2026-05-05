@@ -58,7 +58,7 @@ impl Parser {
                 s.scope_stack.top_mut().unwrap().labl = name_node;
 
                 if matches!(s.get_token(), Token::LeftParen) {
-                    eprintln!("discriminant part not allowed in task body");
+                    s.error_msg("discriminant part not allowed in task body".to_string());
                     let _ = s.scope_exec_throw(|s| {
                         let _junk = s.known_discriminant_part_opt()?;
                         s.scope_clean_up();
@@ -119,7 +119,7 @@ impl Parser {
                     s.scope_stack.top_mut().unwrap().labl = name_node;
 
                     if matches!(s.get_token(), Token::LeftParen) {
-                        eprintln!("discriminant part not allowed for single task");
+                        s.error_msg("discriminant part not allowed for single task".to_string());
                         let _ = s.scope_exec_throw(|s| {
                             let _junk = s.known_discriminant_part_opt()?;
                             s.scope_clean_up();
@@ -133,7 +133,7 @@ impl Parser {
                     s.scan(); // 跳过 ;
 
                     if matches!(s.get_token(), Token::Entry) {
-                        eprintln!("\";\" should be IS");
+                        s.error_msg("\";\" should be IS".to_string());
                         s.task_definition()?
                     } else {
                         s.scope_stack.pop(); // 清理域栈顶
@@ -221,7 +221,7 @@ impl Parser {
                 private_declarations = s.task_items()?;
 
                 while matches!(s.get_token(), Token::Private) {
-                    eprintln!("Only one private part allowed per task");
+                    s.error_msg("Only one private part allowed per task".to_string());
                     s.scan(); // 跳过 PRIVATE
                     private_declarations.extend(s.task_items()?);
                 }
@@ -271,16 +271,16 @@ impl Parser {
                                 if *chars == AttributeKind::Address {
                                     items.push(item_node);
                                 } else {
-                                    eprintln!("the only aspect clause allowed here is an address clause!");
+                                    s.error_msg("the only aspect clause allowed here is an address clause!".to_string());
                                 }
                             }
                             _ => {
-                                eprintln!("the only aspect clause allowed here is an address clause!");
+                                s.error_msg("the only aspect clause allowed here is an address clause!".to_string());
                             }
                         }
                     }
                     token if matches!(token, Token::Identifier(_)) || token.is_token_class_declk() => {
-                        eprintln!("Illegal declaration in task definition");
+                        s.error_msg("Illegal declaration in task definition".to_string());
                         s.resync_past_semicolon();
                     }
                     _ => break,
@@ -343,7 +343,7 @@ impl Parser {
                 s.scope_stack.top_mut().unwrap().labl = name_node;
 
                 if matches!(s.get_token(), Token::LeftParen) {
-                    eprintln!("discriminant part not allowed in protected body");
+                    s.error_msg("discriminant part not allowed in protected body".to_string());
                     let _ = s.scope_exec_throw(|s| {
                         let _junk = s.known_discriminant_part_opt()?;
                         s.scope_clean_up();
@@ -395,7 +395,7 @@ impl Parser {
                 } else {
                     let name_node = s.defining_identifier(IdCheck::Is)?;
                     if matches!(s.get_token(), Token::LeftParen) {
-                        eprintln!("discriminant part not allowed for single protected");
+                        s.error_msg("discriminant part not allowed for single protected".to_string());
                         let _ = s.scope_exec_throw(|s| {
                             let _junk = s.known_discriminant_part_opt()?;
                             s.scope_clean_up();
@@ -475,7 +475,7 @@ impl Parser {
             let mut private_declarations = Vec::new();
             while matches!(s.get_token(), Token::Private) {
                 if !private_declarations.is_empty() {
-                    eprintln!("duplicate private part");
+                    s.error_msg("duplicate private part".to_string());
                 }
 
                 s.scan(); // 跳过 PRIVATE
@@ -540,19 +540,19 @@ impl Parser {
                             s.get_node(*l.first().unwrap_or(&NodeId::EMPTY)).unwrap(),
                             AstNode::ObjectDeclaration { .. }
                         ) {
-                            eprintln!("component must be declared in private part of protected type");
+                            s.error_msg("component must be declared in private part of protected type".to_string());
                         } else {
-                            eprintln!("illegal declaration in protected definition");
+                            s.error_msg("illegal declaration in protected definition".to_string());
                         }
                         s.scope_clean_up();
                     }
                     token if token.is_token_class_declk() => {
-                        eprintln!("illegal declaration in protected definition");
+                        s.error_msg("illegal declaration in protected definition".to_string());
                         s.resync_past_semicolon();
                         return Ok(NodeId::ERROR);
                     }
                     Token::For => {
-                        eprintln!("aspect clause not allowed in protected definition");
+                        s.error_msg("aspect clause not allowed in protected definition".to_string());
                         s.resync_past_semicolon();
                     }
                     _ => return Ok(NodeId::EMPTY),
@@ -599,15 +599,15 @@ impl Parser {
                     Token::Function | Token::Procedure => item_list.push(s.subprogram(PfRec::DECL_PBOD)?),
                     Token::Pragma => s.pragmas_opt_append(&mut item_list),
                     Token::Private => {
-                        eprintln!("PRIVATE not allowed in protected body");
+                        s.error_msg("PRIVATE not allowed in protected body".to_string());
                         s.scan(); // 跳过 PRIVATE
                     }
                     Token::Identifier(_) => {
-                        eprintln!("all components must be declared in spec!");
+                        s.error_msg("all components must be declared in spec!".to_string());
                         s.resync_past_semicolon();
                     }
                     token if token.is_token_class_declk() => {
-                        eprintln!("this declaration not allowed in protected body");
+                        s.error_msg("this declaration not allowed in protected body".to_string());
                         s.resync_past_semicolon();
                     }
                     _ => break,
@@ -665,7 +665,7 @@ impl Parser {
             }
 
             if matches!(s.get_token(), Token::Return) {
-                eprintln!("entry cannot have return value!");
+                s.error_msg("entry cannot have return value!".to_string());
                 s.scan(); // 跳过 RETURN
                 let _ = s.scope_exec_throw(|s| {
                     let _junk = s.subtype_indication()?;
@@ -675,7 +675,7 @@ impl Parser {
             }
 
             if matches!(s.get_token(), Token::When) {
-                eprintln!("barrier not allowed here (belongs in body)");
+                s.error_msg("barrier not allowed here (belongs in body)".to_string());
                 s.scan(); // 跳过 WHEN
                 s.scope_exec(|s| {
                     let _junk = s.expression_no_right_paren();
@@ -931,7 +931,7 @@ impl Parser {
                 let bnode = s.expression_no_right_paren();
 
                 if matches!(s.get_token(), Token::ColonEqual) {
-                    eprintln!("\":=\" should be \"=\"");
+                    s.error_msg("\":=\" should be \"=\"".to_string());
                     s.scan(); // 跳过 :=
                     s.scope_clean_up();
                     s.expression_no_right_paren()
@@ -1228,7 +1228,7 @@ impl Parser {
                         let delay_alternative = s.scope_exec(|s| {
                             let alt_pragmas = s.pragmas_opt();
                             if !matches!(s.get_token(), Token::Delay) {
-                                eprintln!("only allowed alternative in timed entry call is delay!");
+                                s.error_msg("only allowed alternative in timed entry call is delay!".to_string());
                                 let _junk = s.sequence_of_statements(SSRec::SREQ);
                                 s.scope_clean_up(); // 清理当前所有节点
                                 NodeId::ERROR
@@ -1286,7 +1286,7 @@ impl Parser {
                         )
                     }
                     _ => {
-                        eprintln!("OR or ELSE or THEN ABORT expected");
+                        s.error_msg("OR or ELSE or THEN ABORT expected".to_string());
                         s.scope_clean_up(); // 清理所有节点
                         NodeId::ERROR
                     }
@@ -1346,7 +1346,7 @@ impl Parser {
                 loop {
                     let cond_expr = if matches!(s.get_token(), Token::When) {
                         if !alt_pragmas.is_empty() {
-                            eprintln!("pragmas may not precede guard");
+                            s.error_msg("pragmas may not precede guard".to_string());
                         }
                         s.remove_nodes_from_table(nodes_created); // 清理节点
 
@@ -1363,7 +1363,7 @@ impl Parser {
                         Token::Accept => {
                             let accept_alt = s.accept_alternative();
                             if matches!(s.get_token(), Token::Abort) && alt_list.is_empty() && cond_expr.is_empty() {
-                                eprintln!("triggering statement must be entry call or delay");
+                                s.error_msg("triggering statement must be entry call or delay".to_string());
                                 s.scan(); // 跳过 ABORT
                                 s.scope_exec(|s| {
                                     let _junk = s.sequence_of_statements(SSRec::SREQ);
@@ -1379,7 +1379,7 @@ impl Parser {
                         Token::Delay => s.delay_alternative(),
                         Token::Terminate => s.terminate_alternative(),
                         _ => {
-                            eprintln!("Select alternative (ACCEPT, ABORT, DELAY) expected");
+                            s.error_msg("Select alternative (ACCEPT, ABORT, DELAY) expected".to_string());
                             if matches!(s.get_token(), Token::Semicolon) {
                                 s.scan(); // 跳过 ;
                             }
@@ -1388,7 +1388,7 @@ impl Parser {
                     };
 
                     if matches!(s.get_token(), Token::Abort) {
-                        eprintln!("misplaced \"THEN ABORT\"");
+                        s.error_msg("misplaced \"THEN ABORT\"".to_string());
                         s.scan(); // 跳过 ABORT
                         let _junk = s.sequence_of_statements(SSRec::SREQ);
                         s.end_statements(NodeId::EMPTY);
@@ -1419,7 +1419,7 @@ impl Parser {
                     let else_stmts = s.sequence_of_statements(SSRec::ORTM_SREQ);
 
                     if matches!(s.get_token(), Token::Or) {
-                        eprintln!("select alternative cannot follow else part!");
+                        s.error_msg("select alternative cannot follow else part!".to_string());
                     }
                     else_stmts
                 } else {

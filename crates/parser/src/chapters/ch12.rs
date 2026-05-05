@@ -54,7 +54,7 @@ impl Parser {
             s.scan(); // 跳过 GENERIC
 
             if matches!(s.get_token(), Token::Private) {
-                eprintln!("PRIVATE goes before GENERIC, not after");
+                s.error_msg("PRIVATE goes before GENERIC, not after".to_string());
                 s.scan(); // 跳过 PRIVATE
             }
 
@@ -120,13 +120,13 @@ impl Parser {
                             Token::Package => decls.push(s.formal_package_declaration()?),
                             Token::Procedure | Token::Function => decls.push(s.formal_subprogram_declaration()?),
                             _ => {
-                                eprintln!("FUNCTION, PROCEDURE or PACKAGE expected here");
+                                s.error_msg("FUNCTION, PROCEDURE or PACKAGE expected here".to_string());
                                 s.resync_past_semicolon();
                             }
                         }
                     }
                     Token::Subtype => {
-                        eprintln!("subtype declaration not allowed as generic parameter declaration!");
+                        s.error_msg("subtype declaration not allowed as generic parameter declaration!".to_string());
                         s.resync_past_semicolon();
                     }
                     _ => break,
@@ -149,7 +149,7 @@ impl Parser {
                     && let AstNode::DefiningProgramUnitName { .. } = s.get_node(*defining_unit_name).unwrap()
                     && !s.scope_stack.is_empty()
                 {
-                    eprintln!("child unit allowed only at library level");
+                    s.error_msg("child unit allowed only at library level".to_string());
                 }
                 s.tf_semicolon(); // 检查 ;
                 Ok(s.new_node(
@@ -460,7 +460,7 @@ impl Parser {
             Token::Array => self.array_type_definition(),
             Token::Access => self.access_type_definition(false),
             Token::Record => {
-                eprintln!("record not allowed in generic type definition!");
+                self.error_msg("record not allowed in generic type definition!".to_string());
                 self.scope_exec(|s| {
                     let _junk = s.record_definition();
                     s.scope_clean_up();
@@ -468,7 +468,7 @@ impl Parser {
                 Ok(NodeId::ERROR)
             }
             _ => {
-                eprintln!("expecting generic type definition here");
+                self.error_msg("expecting generic type definition here".to_string());
                 self.resync_past_semicolon();
                 Ok(NodeId::ERROR)
             }
@@ -495,7 +495,7 @@ impl Parser {
                 s.scan(); // 跳过 ABSTRACT
 
                 if !matches!(s.get_token(), Token::Tagged) {
-                    eprintln!("ABSTRACT must be followed by TAGGED");
+                    s.error_msg("ABSTRACT must be followed by TAGGED".to_string());
                     false
                 } else {
                     true
@@ -562,7 +562,7 @@ impl Parser {
                 Token::Tagged => {
                     s.scan(); // 跳过 TAGGED
                     if matches!(s.get_token(), Token::Private) {
-                        eprintln!("TAGGED should be WITH");
+                        s.error_msg("TAGGED should be WITH".to_string());
                         s.t_private(); // 跳过 PRIVATE
                         true
                     } else {

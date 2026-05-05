@@ -82,7 +82,7 @@ impl Parser {
                         choice_param_node = s.new_node(AstNode::DefiningIdentifier(name), choice_param_sloc)
                     }
                     Token::Others => {
-                        eprintln!("missing \":\"");
+                        s.error_msg("missing \":\"".to_string());
                         choice_param_node = s.new_node(AstNode::DefiningIdentifier(name), choice_param_sloc)
                     }
                     _ => {
@@ -206,7 +206,7 @@ impl Parser {
             let mut handlers_list = s.pragmas_opt();
 
             if matches!(s.get_token(), Token::End) {
-                eprintln!("must have at least one exception handler!");
+                s.error_msg("must have at least one exception handler!".to_string());
             } else {
                 loop {
                     handlers_list.push(s.exception_handler());

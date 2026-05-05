@@ -268,7 +268,6 @@ impl Lexer {
                                     || matches!(self.prev_token, Token::All)
                                     || matches!(self.prev_token, Token::Project)
                                     || self.prev_token.is_token_class_literal()
-                                    || self.prev_token.is_reserved_keyword_token()
                                 {
                                     self.token = Token::Apostrophe;
                                     return;
@@ -278,8 +277,9 @@ impl Lexer {
                                     {
                                         todo!("handle esc, wide char and []")
                                     } else if !self.source[self.scan_loc].is_ascii() {
+                                        // XXX: 这里逻辑或许有点问题，非ascii的情况下有其余制表符吗？
                                         c = self.source[self.scan_loc];
-                                        self.scan_loc += 1;
+                                        self.scan_loc += 2;
                                     } else if self.source[self.scan_loc + 1] != '\'' {
                                         if matches!(self.prev_token, Token::Range) {
                                             self.token = Token::Apostrophe;
@@ -724,7 +724,7 @@ impl Lexer {
         }
 
         let literal_value = Self::nlit_standard_literal(base, num_value, scale);
-        self.token = if point_scanned {
+        self.token = if point_scanned || scale != 0 {
             Token::RealLiteral(literal_value)
         } else {
             Token::IntegerLiteral(literal_value)
@@ -804,7 +804,12 @@ impl Lexer {
                 if c == '"' && delimiter == '%' {
                     eprintln!("quote not allowed in percent delimited string");
                     self.scan_loc += 1;
-                } else if c == ESC || !c.is_ascii() || (c == '[' && self.source[self.scan_loc + 1] == '"') {
+                } else if c == ESC
+                    || !c.is_ascii()
+                    || (c == '['
+                        && self.source[self.scan_loc + 1] == '"'
+                        && self.source[self.scan_loc + 2].is_alphanumeric())
+                {
                     if !c.is_ascii() || c.is_alphanumeric() {
                         self.scan_loc += 1;
                     } else {

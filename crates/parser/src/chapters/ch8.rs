@@ -45,7 +45,7 @@ impl Parser {
             let mut names = Vec::new();
 
             if matches!(s.get_token(), Token::Package) {
-                eprintln!("PACKAGE should not appear here");
+                s.error_msg("PACKAGE should not appear here".to_string());
                 s.scan(); // 跳过 PACKAGE
             }
 

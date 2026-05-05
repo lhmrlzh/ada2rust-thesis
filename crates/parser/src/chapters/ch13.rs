@@ -60,7 +60,7 @@ impl Parser {
             let identifier_node = s.identifier(IdCheck::Use)?;
 
             if matches!(s.get_token(), Token::Dot) {
-                eprintln!("aspect clause requires simple name!");
+                s.error_msg("aspect clause requires simple name!".to_string());
 
                 while matches!(s.get_token(), Token::Dot) {
                     s.scan(); // 跳过 DOT
@@ -81,7 +81,7 @@ impl Parser {
                         Token::Identifier(name) => {
                             let attr_kind = AttributeKind::from_name(&name);
                             if attr_kind.is_error() {
-                                eprintln!("unrecognized attribute");
+                                s.error_msg("unrecognized attribute".to_string());
                             }
                             attr_kind
                         }
@@ -89,7 +89,7 @@ impl Parser {
                         Token::Digits => AttributeKind::Digits,
                         Token::Access => AttributeKind::Access,
                         _ => {
-                            eprintln!("attribute designator expected");
+                            s.error_msg("attribute designator expected".to_string());
                             return Err(ParseError::Resync);
                         }
                     };
@@ -180,7 +180,7 @@ impl Parser {
                         ))
                     }
                     _ => {
-                        eprintln!("invalid representation clause");
+                        s.error_msg("invalid representation clause".to_string());
                         return Err(ParseError::Resync);
                     }
                 }
@@ -301,7 +301,7 @@ impl Parser {
                 s.get_node(comp_name).unwrap(),
                 AstNode::Identifier(_) | AstNode::AttributeReference { .. }
             ) {
-                eprintln!("component name must be direct name or attribute");
+                s.error_msg("component name must be direct name or attribute".to_string());
                 s.scope_clean_up();
                 comp_name = NodeId::ERROR;
             }
@@ -368,7 +368,7 @@ impl Parser {
                 s.tf_semicolon(); // 检查 ;
                 Ok(s.new_node(AstNode::CodeStatement { expression }, s.get_sloc(subtype_mark)))
             } else {
-                eprintln!("RANGE attribute illegal here!");
+                s.error_msg("RANGE attribute illegal here!".to_string());
                 s.remove_nodes_from_table(nodes_created);
                 Err(ParseError::Resync)
             }

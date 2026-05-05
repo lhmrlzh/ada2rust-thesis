@@ -9,14 +9,14 @@ impl Parser {
             self.scan(); // 强制从扫描点往前推一个token，避免死循环
         }
 
-        eprintln!("resynchronizing!");
+        self.error_msg("resynchronizing!".to_string());
     }
 
     /// This routine is called on completing a resynchronization action
     fn resync_resume(&mut self) {
         self.last_resync_point = self.get_token_loc();
 
-        eprintln!("resuming here!");
+        self.error_msg("resuming here!".to_string());
     }
 
     ///  Used if an error occurs scanning a choice. The scan pointer is

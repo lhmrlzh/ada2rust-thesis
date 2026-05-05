@@ -176,7 +176,7 @@ impl Parser {
                     s.scan(); // 跳过 = ，本身应该是 IS
                 }
                 Token::Renames => {
-                    eprintln!("RENAMES should be IS");
+                    s.error_msg("RENAMES should be IS".to_string());
                     s.scan(); // 跳过 RENAMES ，本身应该是 IS
                 }
                 _ => s.tf_is(),
@@ -208,12 +208,12 @@ impl Parser {
                     s.get_token(),
                     Token::Limited | Token::Private | Token::Record | Token::Null
                 ) {
-                    eprintln!("TAGGED expected");
+                    s.error_msg("TAGGED expected".to_string());
                 }
             }
 
             if matches!(s.get_token(), Token::Aliased) {
-                eprintln!("ALIASED not allowed in type definition");
+                s.error_msg("ALIASED not allowed in type definition".to_string());
                 s.scan(); // 跳过 ALIASED
             }
 
@@ -308,7 +308,7 @@ impl Parser {
                         s.scan(); // 跳过 TAGGED
 
                         if matches!(s.get_token(), Token::Abstract) {
-                            eprintln!("ABSTRACT must come before TAGGED");
+                            s.error_msg("ABSTRACT must come before TAGGED".to_string());
                             abstract_present = true;
                             abstract_loc = s.get_token_loc();
                             s.scan(); // 跳过 ABSTRACT
@@ -405,11 +405,11 @@ impl Parser {
                         loop {
                             match s.get_token() {
                                 Token::Tagged => {
-                                    eprintln!("TAGGED must come before LIMITED");
+                                    s.error_msg("TAGGED must come before LIMITED".to_string());
                                     s.scan();
                                 }
                                 Token::Abstract => {
-                                    eprintln!("ABSTRACT must come before LIMITED");
+                                    s.error_msg("ABSTRACT must come before LIMITED".to_string());
                                     s.scan();
                                 }
                                 _ => break,
@@ -451,7 +451,7 @@ impl Parser {
                             s.tf_semicolon(); // 检查 ;
                         } else if s.get_start_column() <= type_start_loc {
                             // 新一行且缩进小于等于TYPE的位置，认为是缺少了定义
-                            eprintln!("type definition expected");
+                            s.error_msg("type definition expected".to_string());
                             typedef_node = NodeId::ERROR;
                         } else {
                             // 缩进大于TYPE的位置，可能缺失了RECORD，例如：
@@ -478,7 +478,7 @@ impl Parser {
                         .into_iter()
                         .all(|t| !s.bad_spelling_of(t))
                         {
-                            eprintln!("type definition expected");
+                            s.error_msg("type definition expected".to_string());
                             return Err(ParseError::Resync);
                         }
                     }
@@ -518,11 +518,11 @@ impl Parser {
             {
                 *abs_present = abstract_present;
             } else if abstract_present {
-                eprintln!("ABSTRACT not allowed here, ignored");
+                s.error_msg("ABSTRACT not allowed here, ignored".to_string());
             }
 
             if unknown_dis {
-                eprintln!("Full type declaration cannot have unknown discriminants");
+                s.error_msg("Full type declaration cannot have unknown discriminants".to_string());
             }
 
             Ok(s.new_node(
@@ -570,7 +570,7 @@ impl Parser {
             s.tf_is(); // 检查 IS
 
             if matches!(s.get_token(), Token::New) {
-                eprintln!("NEW ignored (only allowed in type declaration)");
+                s.error_msg("NEW ignored (only allowed in type declaration)".to_string());
                 s.scan(); // 跳过 NEW
             }
 
@@ -603,12 +603,13 @@ impl Parser {
                 let subtype_mark = s.subtype_mark();
                 s.subtype_indication_preparsed(subtype_mark, Vec::new())
             } else if matches!(s.get_token(), Token::Record) {
-                eprintln!("anonymous record definitions are not permitted");
+                s.error_msg("anonymous record definitions are not permitted".to_string());
                 let _junk = s.record_definition();
                 s.scope_clean_up();
                 Ok(NodeId::ERROR)
             } else {
-                eprintln!("subtype indication expected");
+                s.error_msg("subtype indication expected".to_string());
+                s.error_msg(format!("get {}", s.get_token()));
                 Err(ParseError::Resync)
             }
         })
@@ -684,12 +685,12 @@ impl Parser {
     pub fn subtype_mark_resync(&mut self) -> Result<NodeId, ParseError> {
         self.scope_exec_throw(|s| {
             if matches!(s.get_token(), Token::Access) {
-                eprintln!("anonymous access type definition not allowed here");
+                s.error_msg("anonymous access type definition not allowed here".to_string());
                 s.scan(); // 跳过 ACCESS
             }
 
             if matches!(s.get_token(), Token::Array) {
-                eprintln!("anonymous array definition not allowed here");
+                s.error_msg("anonymous array definition not allowed here".to_string());
                 let _junk = s.array_type_definition()?;
                 s.scope_clean_up();
                 Ok(NodeId::ERROR)
@@ -740,7 +741,7 @@ impl Parser {
                 match s.get_token() {
                     Token::Identifier(ident) => {
                         if !AttributeKind::is_type_attribute_name(ident) {
-                            eprintln!("attribute & may not be used in a subtype mark");
+                            s.error_msg("attribute & may not be used in a subtype mark".to_string());
                             return Err(ParseError::Resync);
                         }
                         let attribute_name = AttributeKind::from_name(ident);
@@ -889,7 +890,7 @@ impl Parser {
                 Token::ColonEqual => {
                     s.scan(); // 跳过 :=
                     if matches!(s.get_token(), Token::Constant) {
-                        eprintln!("colon expected");
+                        s.error_msg("colon expected".to_string());
                     } else {
                         s.restore_scan_state(scan_state); // 回到 identifier
                         s.scope_clean_up();
@@ -966,7 +967,7 @@ impl Parser {
                             decl_kind = AstNodeKind::ObjectDeclaration;
                             constant_present = true;
                             if matches!(s.get_token(), Token::Aliased) {
-                                eprintln!("ALIASED should be before CONSTANT");
+                                s.error_msg("ALIASED should be before CONSTANT".to_string());
                                 s.scan(); // 跳过 ALIASED
                                 aliased_present = true;
                             }
@@ -978,7 +979,7 @@ impl Parser {
                             }
 
                             if matches!(s.get_token(), Token::Renames) {
-                                eprintln!("CONSTANT not permitted in renaming declaration");
+                                s.error_msg("CONSTANT not permitted in renaming declaration".to_string());
                                 s.scan(); // 跳过 RENAMES
                                 let _ = s.scope_exec_throw(|s| {
                                     let _junk = s.name()?;
@@ -992,7 +993,7 @@ impl Parser {
                         s.scan(); // 跳过 EXCEPTION
 
                         if s.token_is_renames() {
-                            Self::no_list(num_idents);
+                            s.no_list(num_idents);
                             decl_kind = AstNodeKind::ExceptionRenamingDeclaration;
                             init_expr_or_name = s.qualified_simple_name_resync()?;
                             let _ = s.no_constraint()?;
@@ -1024,7 +1025,7 @@ impl Parser {
                         object_definition = s.subtype_mark();
 
                         if s.token_is_renames() {
-                            Self::no_list(num_idents);
+                            s.no_list(num_idents);
                             decl_kind = AstNodeKind::ObjectRenamingDeclaration;
                             init_expr_or_name = s.name()?;
                         } else {
@@ -1032,7 +1033,7 @@ impl Parser {
                             object_definition = s.subtype_indication_preparsed(object_definition, Vec::new())?;
 
                             if s.token_is_renames() {
-                                eprintln!("constraint not allowed in object renaming declaration");
+                                s.error_msg("constraint not allowed in object renaming declaration".to_string());
                                 return Err(ParseError::Resync);
                             }
                         }
@@ -1043,7 +1044,7 @@ impl Parser {
                 let init_epxr = s.scope_exec(|s| {
                     let init_epxr = s.init_expr_opt(false);
                     if !init_epxr.is_empty() && decl_kind != AstNodeKind::ObjectDeclaration {
-                        eprintln!("initialization not allowed here");
+                        s.error_msg("initialization not allowed here".to_string());
                         s.scope_clean_up();
                         NodeId::EMPTY
                     } else {
@@ -1117,9 +1118,9 @@ impl Parser {
     --  multiple declarations)
     */
     // [x]
-    fn no_list(num_idents: usize) {
+    fn no_list(&mut self, num_idents: usize) {
         if num_idents > 1 {
-            eprintln!("identifier list not allowed for RENAMES");
+            self.error_msg("identifier list not allowed for RENAMES".to_string());
         }
     }
 
@@ -1136,7 +1137,7 @@ impl Parser {
             let _ = self.bad_spelling_of(TokenKind::Renames);
 
             if matches!(self.get_token(), Token::Renames) {
-                eprintln!("extra \":\" ignored");
+                self.error_msg("extra \":\" ignored".to_string());
                 self.scan(); // 跳过 RENAMES
                 true
             } else {
@@ -1219,7 +1220,7 @@ impl Parser {
             s.t_new(); // 检查 NEW
 
             if matches!(s.get_token(), Token::Abstract) {
-                eprintln!("ABSTRACT must come before NEW, not after");
+                s.error_msg("ABSTRACT must come before NEW, not after".to_string());
                 s.scan(); // 跳过 ABSTRACT
             }
 
@@ -1233,7 +1234,7 @@ impl Parser {
                 s.t_with(); // 检查 WITH
 
                 if matches!(s.get_token(), Token::Limited) {
-                    eprintln!("LIMITED keyword not allowed in private extension");
+                    s.error_msg("LIMITED keyword not allowed in private extension".to_string());
                     s.scan(); // 跳过 LIMITED
                 }
 
@@ -1366,13 +1367,13 @@ impl Parser {
                 match s.get_token() {
                     Token::Range => {
                         s.remove_nodes_from_table(nodes_created);
-                        eprintln!("range constraint not allowed in membership test");
+                        s.error_msg("range constraint not allowed in membership test".to_string());
                         s.scan(); // 跳过 RANGE
                         Err(ParseError::Resync)
                     }
                     Token::Digits | Token::Delta => {
                         s.remove_nodes_from_table(nodes_created);
-                        eprintln!("accuracy definition not allowed in membership test");
+                        s.error_msg("accuracy definition not allowed in membership test".to_string());
                         s.scan(); // 跳过 DIGITS 或者 DELTA
                         Err(ParseError::Resync)
                     }
@@ -1521,7 +1522,7 @@ impl Parser {
             let mut expression = s.expression_no_right_paren();
 
             if matches!(s.get_token(), Token::DotDot) {
-                eprintln!("range not allowed for modular type");
+                s.error_msg("range not allowed for modular type".to_string());
                 s.scan(); // 跳过 ..
                 s.scope_clean_up(); // 清理前面解析的 expression
                 expression = s.expression_no_right_paren();
@@ -1559,7 +1560,7 @@ impl Parser {
             let expr_node = s.expression_no_right_paren();
 
             if matches!(s.get_token(), Token::Delta) {
-                eprintln!("DELTA must come before DIGITS");
+                s.error_msg("DELTA must come before DIGITS".to_string());
                 s.scan(); // 跳过 DELTA
                 let delta_expression = s.expression_no_right_paren();
                 let real_range_specification = s.real_range_specification_opt();
@@ -1652,7 +1653,7 @@ impl Parser {
                 )
             } else {
                 if !matches!(s.get_token(), Token::Range) {
-                    eprintln!("range must be given for fixed-point type");
+                    s.error_msg("range must be given for fixed-point type".to_string());
                     s.t_range(); // 检查 RANGE
                 }
                 let real_range_specification = s.real_range_specification_opt();
@@ -1930,7 +1931,7 @@ impl Parser {
             } else if matches!(s.get_token(), Token::Range) {
                 // Subtype_Mark range Range
                 if !matches!(s.expr_form, ExprForm::SimpleName) {
-                    eprintln!("range must be preceded by subtype mark");
+                    s.error_msg("range must be preceded by subtype mark".to_string());
                 }
                 return s
                     .subtype_indication_preparsed(expr_node, nodes_created)
@@ -2172,7 +2173,7 @@ impl Parser {
                     constr_list.push(expr_node);
                 } else if matches!(s.get_token(), Token::Range) {
                     if s.expr_form != ExprForm::SimpleName {
-                        eprintln!("subtype mark required before RANGE");
+                        s.error_msg("subtype mark required before RANGE".to_string());
                     }
                     constr_list.push(s.subtype_indication_preparsed(expr_node, nodes_created)?);
                 } else if matches!(s.get_token(), Token::DotDot) {
@@ -2407,7 +2408,7 @@ impl Parser {
                     match s.get_token() {
                         Token::Colon => {
                             s.restore_scan_state(scan_state);
-                            eprintln!("component may not follow variant part");
+                            s.error_msg("component may not follow variant part".to_string());
                             s.scope_exec(|s| {
                                 let _junk = s.component_list();
                                 s.scope_clean_up();
@@ -2415,7 +2416,7 @@ impl Parser {
                         }
                         Token::Case => {
                             s.restore_scan_state(scan_state);
-                            eprintln!("only one variant part allowed in a record");
+                            s.error_msg("only one variant part allowed in a record".to_string());
                             s.scope_exec(|s| {
                                 let _junk = s.component_list();
                                 s.scope_clean_up();
@@ -2469,7 +2470,7 @@ impl Parser {
             loop {
                 // NOTE: 原始逻辑仅检验一次，多次检验就能避免raise Error
                 if !matches!(s.get_token(), Token::Identifier(_)) {
-                    eprintln!("component declaration expected");
+                    s.error_msg("component declaration expected".to_string());
                     s.resync_past_semicolon();
                     return;
                 }
@@ -2496,7 +2497,7 @@ impl Parser {
                 let has_error = s.scope_exec_with_handler(
                     |s| {
                         if matches!(s.get_token(), Token::Constant) {
-                            eprintln!("constant components are not permitted");
+                            s.error_msg("constant components are not permitted".to_string());
                             s.scan(); // 跳过 CONSTANT
                         }
 
@@ -2507,7 +2508,7 @@ impl Parser {
                         };
 
                         if matches!(s.get_token(), Token::Array) {
-                            eprintln!("anonymous arrays not allowed as components");
+                            s.error_msg("anonymous arrays not allowed as components".to_string());
                             return Err(ParseError::Resync);
                         }
 
@@ -2607,14 +2608,14 @@ impl Parser {
             if !matches!(s.get_node(case_node).unwrap(), AstNode::Identifier(_)) {
                 s.scope_clean_up();
                 case_node = NodeId::ERROR;
-                eprintln!("discriminant name expected");
+                s.error_msg("discriminant name expected".to_string());
             }
 
             s.tf_is(); // 检查 IS
             let mut variants_list = s.pragmas_opt();
 
             if matches!(s.get_token(), Token::End) {
-                eprintln!("WHEN expected (must have at least one variant)");
+                s.error_msg("WHEN expected (must have at least one variant)".to_string());
             } else {
                 variants_list.push(s.variant());
             }
@@ -2709,7 +2710,7 @@ impl Parser {
                             && matches!(s.get_node(expr_node).unwrap(), AstNode::Identifier(_))
                         {
                             s.remove_nodes_from_table(nodes_created);
-                            eprintln!("label not permitted in this context");
+                            s.error_msg("label not permitted in this context".to_string());
                             s.scan(); // 跳过 :
                         } else if matches!(s.expr_form, ExprForm::RangeAttr) {
                             s.scope_commit_nodes(nodes_created);
@@ -2728,7 +2729,7 @@ impl Parser {
                                 Token::Range => choices.push(s.subtype_indication_preparsed(expr_node, nodes_created)?),
                                 token if token.is_token_class_consk() => {
                                     s.scope_commit_nodes(nodes_created);
-                                    eprintln!("the only constraint allowed here is a range constraint");
+                                    s.error_msg("the only constraint allowed here is a range constraint".to_string());
                                     s.scope_exec_throw(|s| {
                                         let _junk = s.constraint_opt()?;
                                         s.scope_clean_up();
@@ -2748,7 +2749,7 @@ impl Parser {
                     }
 
                     match s.get_token() {
-                        Token::Comma => eprintln!("\",\" should be \"|\""),
+                        Token::Comma => s.error_msg("\",\" should be \"|\"".to_string()),
                         Token::VerticalBar => {}
                         _ => break,
                     }
@@ -2823,7 +2824,7 @@ impl Parser {
                 s.scan(); // 跳过 PROTECTED
 
                 if !matches!(s.get_token(), Token::Procedure | Token::Function) {
-                    eprintln!("FUNCTION or PROCEDURE expected");
+                    s.error_msg("FUNCTION or PROCEDURE expected".to_string());
                 }
             }
 
@@ -2889,7 +2890,7 @@ impl Parser {
             self.scan(); // 跳过多余的名称
 
             if matches!(self.get_token(), Token::LeftParen | Token::Semicolon) {
-                eprintln!("unexpected subprogram name ignored");
+                self.error_msg("unexpected subprogram name ignored".to_string());
             } else {
                 self.restore_scan_state(scan_state);
             }
@@ -2961,7 +2962,7 @@ impl Parser {
             s.sis_entry_active = false;
 
             let mut decls = Vec::new();
-            while !s.declarative_items(&mut decls, false) {}
+            while !s.declarative_items_append(&mut decls, false) {}
 
             s.sis_entry_active = false;
             decls
@@ -2984,7 +2985,7 @@ impl Parser {
     */
     // [x]
     // [x]
-    pub fn declarative_items(&mut self, decls: &mut Vec<NodeId>, in_spec: bool) -> bool {
+    pub fn declarative_items_append(&mut self, decls: &mut Vec<NodeId>, in_spec: bool) -> bool {
         self.scope_exec_with_handler(
             |s| {
                 let mut done = false;
@@ -3022,7 +3023,7 @@ impl Parser {
                     Token::Type => decls.push(s.type_declaration()?),
                     Token::Use => decls.push(s.use_clause()?),
                     Token::With => {
-                        eprintln!("WITH can only appear in context clause");
+                        s.error_msg("WITH can only appear in context clause".to_string());
                         return Err(ParseError::Resync);
                     }
                     Token::Begin => {
@@ -3032,7 +3033,7 @@ impl Parser {
                                 // 更新错误信息
                                 s.set_error_msg(s.sis_missing_semicolon_message, "missing \"is\"".to_string());
                             } else {
-                                eprintln!("\";\" should be IS");
+                                s.error_msg("\";\" should be IS".to_string());
                             }
 
                             if let AstNode::SubprogramDeclaration { specification } =
@@ -3073,19 +3074,18 @@ impl Parser {
                         } else {
                             done = true;
                         }
-
-                        // 我们期望一个 END 以结束一次扫描
-                        if matches!(s.get_token(), Token::End) {
-                            let scan_state = s.save_scan_state(); // 位于 END
-                            s.scan(); // 跳过 END
-                            if matches!(s.get_token(), Token::Record) {
-                                eprintln!("no RECORD for this \"end record\"!");
-                                s.scan(); // 跳过 RECORD
-                                s.tf_semicolon(); // 检查 ;
-                            } else {
-                                s.restore_scan_state(scan_state); // 回到 END
-                                done = true;
-                            }
+                    }
+                    // 我们期望一个 END 以结束一次扫描
+                    Token::End => {
+                        let scan_state = s.save_scan_state(); // 位于 END
+                        s.scan(); // 跳过 END
+                        if matches!(s.get_token(), Token::Record) {
+                            s.error_msg("no RECORD for this \"end record\"!".to_string());
+                            s.scan(); // 跳过 RECORD
+                            s.tf_semicolon(); // 检查 ;
+                        } else {
+                            s.restore_scan_state(scan_state); // 回到 END
+                            done = true;
                         }
                     }
                     Token::Abort
@@ -3118,14 +3118,14 @@ impl Parser {
                         }
                     }
                     Token::Return => {
-                        eprintln!("misplaced RETURN statement");
+                        s.error_msg("misplaced RETURN statement".to_string());
                         return Err(ParseError::Resync);
                     }
                     Token::Private => {
                         if in_spec {
                             done = true;
                         } else {
-                            eprintln!("PRIVATE not allowed in body");
+                            s.error_msg("PRIVATE not allowed in body".to_string());
                             s.scan(); // 跳过 PRIVATE
                         }
                     }
@@ -3182,7 +3182,7 @@ impl Parser {
         self.sis_entry_active = false;
 
         let mut decls = Vec::new();
-        while !self.declarative_items(&mut decls, true) {}
+        while !self.declarative_items_append(&mut decls, true) {}
 
         self.sis_entry_active = false;
 
@@ -3191,9 +3191,13 @@ impl Parser {
                 AstNode::SubprogramBody { .. }
                 | AstNode::PackageBody { .. }
                 | AstNode::TaskBody { .. }
-                | AstNode::ProtectedBody { .. } => eprintln!("proper body not allowed in package spec"),
-                node if node.is_body_stub() => eprintln!("body stub not allowed in package spec"),
-                AstNode::AssignmentStatement { .. } => eprintln!("assignment statement not allowed in package spec"),
+                | AstNode::ProtectedBody { .. } => {
+                    self.error_msg("proper body not allowed in package spec".to_string())
+                }
+                node if node.is_body_stub() => self.error_msg("body stub not allowed in package spec".to_string()),
+                AstNode::AssignmentStatement { .. } => {
+                    self.error_msg("assignment statement not allowed in package spec".to_string())
+                }
                 _ => {}
             }
         }
@@ -3224,7 +3228,7 @@ impl Parser {
     */
     // [x]
     pub fn set_declaration_expected(&mut self) {
-        eprintln!("declaration expected");
+        self.error_msg("declaration expected".to_string());
         if self.missing_begin_msg.is_empty() {
             self.missing_begin_msg = self.get_cur_msg_id();
         }
@@ -3238,7 +3242,7 @@ impl Parser {
     */
     // [x]
     pub fn skip_declaration(&mut self, stmt_list: &mut Vec<NodeId>) {
-        let _dummy_done = self.declarative_items(stmt_list, false);
+        let _dummy_done = self.declarative_items_append(stmt_list, false);
     }
 
     /*
@@ -3253,9 +3257,9 @@ impl Parser {
             }
         } else {
             if in_spec {
-                eprintln!("statement not allowed in package spec");
+                self.error_msg("statement not allowed in package spec".to_string());
             } else {
-                eprintln!("statement not allowed in declarative part");
+                self.error_msg("statement not allowed in declarative part".to_string());
             }
 
             self.missing_begin_msg = self.get_cur_msg_id();

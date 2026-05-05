@@ -41,9 +41,9 @@ impl Parser {
     /// Given an expression E, that has just been scanned, so that Expr_Form
     /// is still set, outputs an error if E is a non-simple expression. E is
     /// not modified by this call.
-    pub fn check_simple_expression(&self, e: NodeId) {
+    pub fn check_simple_expression(&mut self, e: NodeId) {
         if matches!(self.expr_form, ExprForm::NonSimple) {
-            eprintln!("this expression must be parenthesized");
+            self.error_msg("this expression must be parenthesized".to_string());
         }
     }
 
@@ -68,7 +68,7 @@ impl Parser {
             _ => {}
         }
         self.remove_nodes_from_table(nodes_created);
-        eprintln!("subtype mark expected");
+        self.error_msg("subtype mark expected".to_string());
         NodeId::ERROR
     }
 
@@ -151,7 +151,7 @@ impl Parser {
     */
     fn assume_comma(&mut self, scan_state: ScanState) -> bool {
         self.restore_scan_state(scan_state);
-        eprintln!("\";\" illegal here, replaced by \",\"");
+        self.error_msg("\";\" illegal here, replaced by \",\"".to_string());
         self.scan();
         true
     }
@@ -168,19 +168,19 @@ impl Parser {
 
         match t {
             TokenKind::Comma => {
-                eprintln!("unexpected \",\" ignored");
+                self.error_msg("unexpected \",\" ignored".to_string());
             }
             TokenKind::LeftParen => {
-                eprintln!("unexpected \"(\" ignored");
+                self.error_msg("unexpected \"(\" ignored".to_string());
             }
             TokenKind::RightParen => {
-                eprintln!("unexpected \")\" ignored");
+                self.error_msg("unexpected \".to_string())\" ignored".to_string());
             }
             TokenKind::Semicolon => {
-                eprintln!("unexpected \";\" ignored");
+                self.error_msg("unexpected \";\" ignored".to_string());
             }
             _ => {
-                eprintln!("unexpected keyword {} ignored", self.get_token());
+                self.error_msg(format!("unexpected keyword {} ignored", self.get_token()));
             }
         }
         self.scan();
@@ -261,7 +261,7 @@ impl Parser {
             *prev_name += &format!("_{}", &name);
         }
 
-        eprintln!("unexpected identifier, possibly & was meant here");
+        self.error_msg("unexpected identifier, possibly & was meant here".to_string());
         self.scan(); // 跳过 identifier
     }
 
@@ -275,7 +275,7 @@ impl Parser {
     pub fn no_constraint(&mut self) -> Result<(), ParseError> {
         self.scope_exec(|s| {
             if s.get_token().is_token_class_consk() {
-                eprintln!("constraint not allowed here");
+                s.error_msg("constraint not allowed here".to_string());
                 let _junk = s.constraint_opt()?;
                 s.scope_clean_up();
             }
@@ -290,7 +290,7 @@ impl Parser {
     pub fn no_right_paren(&mut self, expr: NodeId, nodes_created: Vec<NodeId>) -> NodeId {
         if matches!(self.get_token(), Token::RightParen) {
             self.remove_nodes_from_table(nodes_created);
-            eprintln!("unexpected right parenthesis");
+            self.error_msg("unexpected right parenthesis".to_string());
             self.resync_expression();
             NodeId::ERROR
         } else {
@@ -404,13 +404,6 @@ impl Parser {
     ///
     /// - `bool` - Describe the return value.
     ///
-    /// # Examples
-    ///
-    /// ```
-    /// use crate::...;
-    ///
-    /// let _ = is_reserved_identifier();
-    /// ```
     pub fn scan_reserved_identifier(&mut self) {
         self.scope_exec(|s| {
             let name = match s.get_token() {
@@ -425,7 +418,7 @@ impl Parser {
             };
 
             // 显式地报错提示
-            eprintln!("reserved word {} cannot be used as identifier!", s.get_token());
+            s.error_msg(format!("reserved word {} cannot be used as identifier!", s.get_token()));
 
             // 手动设定当前 token
             *s.get_token_mut() = Token::Identifier(name);

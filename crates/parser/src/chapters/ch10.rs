@@ -92,7 +92,7 @@ impl Parser {
 
                 if !config_pragmas.is_empty() {
                     if matches!(s.get_token(), Token::Eof) && context_items.is_empty() {
-                        eprintln!("cannot compile raw configuration pragmas");
+                        s.error_msg("cannot compile raw configuration pragmas".to_string());
                         return Err(ParseError::Fatal);
                     } else {
                         context_items.extend(config_pragmas);
@@ -107,12 +107,12 @@ impl Parser {
                     s.scan(); // 跳过 PRIVATE
 
                     match s.get_token() {
-                        Token::Separate => eprintln!("cannot have private subunits!"),
+                        Token::Separate => s.error_msg("cannot have private subunits!".to_string()),
                         Token::Package => {
                             s.scan(); // 跳过 PACKAGE
                             if matches!(s.get_token(), Token::Body) {
                                 s.restore_scan_state(scan_state); // 回到 PRIVATE
-                                eprintln!("cannot have private package body!");
+                                s.error_msg("cannot have private package body!".to_string());
                                 s.scan(); // 跳过 PRIVATE
                             } else {
                                 s.restore_scan_state(scan_state);
@@ -147,13 +147,13 @@ impl Parser {
                     }
 
                     if matches!(s.get_token(), Token::With) {
-                        eprintln!("misplaced WITH");
+                        s.error_msg("misplaced WITH".to_string());
                         context_items.extend(s.context_clause()?);
                     } else if s.bad_spelling_of(TokenKind::With) {
                         context_items.extend(s.context_clause()?);
                     } else {
                         // NOTE: 忽略了check_syntax的逻辑 [par-ch10.adb:302-304]
-                        eprintln!("compilation unit expected");
+                        s.error_msg("compilation unit expected".to_string());
                         cunit_error_flag = true;
                         s.resync_cunit();
 
@@ -186,7 +186,7 @@ impl Parser {
                             if !s.sis_missing_semicolon_message.is_empty() {
                                 s.set_error_msg(s.sis_missing_semicolon_message, "missing IS".to_string());
                             } else {
-                                eprintln!("\";\" should be IS");
+                                s.error_msg("\";\" should be IS".to_string());
                             }
                             if let AstNode::SubprogramDeclaration { specification } = s.get_node(unit).unwrap() {
                                 *s.get_node_mut(unit).unwrap() = AstNode::SubprogramBody {
@@ -221,22 +221,22 @@ impl Parser {
                                     | AstNode::SubprogramRenamingDeclaration { .. }
                             )
                         {
-                            eprintln!("cannot have private subprogram body");
+                            s.error_msg("cannot have private subprogram body".to_string());
                         } else if let AstNode::AbstractSubprogramDeclaration { specification } =
                             s.get_node(unit).unwrap()
                         {
-                            eprintln!("compilation unit cannot be abstract subprogram");
                             let specification = *specification;
                             *s.get_node_mut(unit).unwrap() = AstNode::SubprogramDeclaration { specification };
+                            s.error_msg("compilation unit cannot be abstract subprogram".to_string());
                         }
                         unit
                     }
                     Token::Task => {
                         s.scan(); // 跳过 TASK
                         if matches!(s.get_token(), Token::Type) {
-                            eprintln!("task type cannot be used as compilation unit");
+                            s.error_msg("task type cannot be used as compilation unit".to_string());
                         } else {
-                            eprintln!("task declaration cannot be used as compilation unit");
+                            s.error_msg("task declaration cannot be used as compilation unit".to_string());
                         }
 
                         cunit_error_flag = true;
@@ -247,9 +247,9 @@ impl Parser {
                         s.scan(); // 跳过 PROTECTED
 
                         if matches!(s.get_token(), Token::Type) {
-                            eprintln!("protected type cannot be used as compilation unit");
+                            s.error_msg("protected type cannot be used as compilation unit".to_string());
                         } else {
-                            eprintln!("protected declaration cannot be used as compilation unit");
+                            s.error_msg("protected declaration cannot be used as compilation unit".to_string());
                         }
 
                         cunit_error_flag = true;
@@ -483,7 +483,7 @@ impl Parser {
             s.t_right_paren(); // 检查 )
 
             if matches!(s.get_token(), Token::Semicolon) {
-                eprintln!("unexpected semicolon ignored");
+                s.error_msg("unexpected semicolon ignored".to_string());
                 s.scan(); // 跳过 ;
             }
 
@@ -495,7 +495,7 @@ impl Parser {
                     if matches!(s.get_token(), Token::Body) {
                         s.protected()?
                     } else {
-                        eprintln!("BODY expected");
+                        s.error_msg("BODY expected".to_string());
                         s.scope_clean_up(); // 清理所有节点
                         return Ok(NodeId::ERROR);
                     }
@@ -505,13 +505,13 @@ impl Parser {
                     if matches!(s.get_token(), Token::Body) {
                         s.task()?
                     } else {
-                        eprintln!("BODY expected");
+                        s.error_msg("BODY expected".to_string());
                         s.scope_clean_up(); // 清理所有节点
                         return Ok(NodeId::ERROR);
                     }
                 }
                 _ => {
-                    eprintln!("proper body expected");
+                    s.error_msg("proper body expected".to_string());
                     s.scope_clean_up(); // 清理所有节点
                     return Ok(NodeId::ERROR);
                 }

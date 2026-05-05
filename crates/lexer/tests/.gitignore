@@ -7,5 +7,6 @@
 
 # 测试目录文件
 !fixtures
-!fixtures/*
-!integration_test.rs
+!fixtures/**
+!tokenize_test.rs
+!README.md

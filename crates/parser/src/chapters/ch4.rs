@@ -16,7 +16,7 @@ impl Parser {
     */
     // [x]
     fn bad_range_attribute(&mut self) {
-        eprintln!("range attribute cannot be used in expression");
+        self.error_msg("range attribute cannot be used in expression".to_string());
         self.resync_expression();
     }
 
@@ -95,7 +95,7 @@ impl Parser {
             }
 
             if !s.get_token().is_token_class_name() {
-                eprintln!("name expected");
+                s.error_msg("name expected".to_string());
                 return Err(ParseError::Resync);
             }
 
@@ -242,7 +242,7 @@ impl Parser {
                             s.restore_scan_state(scan_state);
                             return Ok(name_node);
                         } else {
-                            eprintln!("selector expected");
+                            s.error_msg("selector expected".to_string());
                             return Err(ParseError::Resync);
                         }
                     }
@@ -262,7 +262,7 @@ impl Parser {
                                         s.expr_form = ExprForm::Name;
                                         return Ok(name_node);
                                     } else {
-                                        eprintln!("unrecognized attribute {}", ident);
+                                        s.error_msg(format!("unrecognized attribute {}", ident));
                                     }
                                 }
                                 attr_kind
@@ -275,7 +275,7 @@ impl Parser {
                                     s.expr_form = ExprForm::Name;
                                     return Ok(name_node);
                                 } else {
-                                    eprintln!("attribute designator expected");
+                                    s.error_msg("attribute designator expected".to_string());
                                     return Err(ParseError::Resync);
                                 }
                             }
@@ -290,7 +290,7 @@ impl Parser {
                             let expr = s.scope_exec(|s| {
                                 let mut expr = s.expression();
                                 if matches!(s.get_token(), Token::Arrow) {
-                                    eprintln!("named parameters not permitted for attributes");
+                                    s.error_msg("named parameters not permitted for attributes".to_string());
                                     s.scan(); // 跳过 =>
                                     s.scope_clean_up();
                                     expr = s.expression();
@@ -353,7 +353,7 @@ impl Parser {
                                 Token::Range => {
                                     if s.expr_form != ExprForm::SimpleName {
                                         s.remove_nodes_from_table(nodes_created);
-                                        eprintln!("subtype mark must precede RANGE");
+                                        s.error_msg("subtype mark must precede RANGE".to_string());
                                         return Err(ParseError::Resync);
                                     }
 
@@ -370,13 +370,13 @@ impl Parser {
 
                         match s.get_token() {
                             Token::Comma => {
-                                eprintln!("slice cannot have more than one dimension");
+                                s.error_msg("slice cannot have more than one dimension".to_string());
                                 return Err(ParseError::Resync);
                             }
                             Token::RightParen => {
                                 s.scan(); // 跳过 (
                                 if matches!(s.get_node(name_node).unwrap(), AstNode::OperatorSymbol(_)) {
-                                    eprintln!("illegal prefix for slice");
+                                    s.error_msg("illegal prefix for slice".to_string());
                                 }
                                 name_node = s.new_node(
                                     AstNode::Slice {
@@ -404,7 +404,7 @@ impl Parser {
                         args.push(expr_node);
 
                         if matches!(s.get_token(), Token::Arrow) {
-                            eprintln!("expect identifier in parameter association");
+                            s.error_msg("expect identifier in parameter association".to_string());
                             s.scan(); // 跳过 =>
                         } else if !s.comma_present() {
                             s.t_right_paren(); // 检查 )
@@ -482,11 +482,11 @@ impl Parser {
                             }
                         }
 
-                        eprintln!("positional parameter association not allowed after named one");
+                        s.error_msg("positional parameter association not allowed after named one".to_string());
 
                         expr_node = s.expression();
                         if matches!(s.get_node(expr_node).unwrap(), AstNode::OpEq { .. }) {
-                            eprintln!("maybe \"=>\" was intended")
+                            s.error_msg("maybe \"=>\" was intended".to_string())
                         }
 
                         state = State::LpStateExpr;
@@ -508,7 +508,7 @@ impl Parser {
     fn apostrophe_should_be_semicolon(&mut self, scan_state: ScanState) -> bool {
         if self.token_is_at_start_of_line() {
             self.restore_scan_state(scan_state);
-            eprintln!("\"'\" should be \";\"");
+            self.error_msg("\"'\" should be \";\"".to_string());
             *self.get_token_mut() = Token::Semicolon;
             true
         } else {
@@ -611,7 +611,7 @@ impl Parser {
                             s.scan(); // 跳过designator
 
                             if !matches!(s.get_token(), Token::Dot) {
-                                eprintln!("identifier expected");
+                                s.error_msg("identifier expected".to_string());
                                 s.scope_clean_up();
                                 return Ok(NodeId::ERROR);
                             }
@@ -688,7 +688,7 @@ impl Parser {
                         designator_node = s.new_node(AstNode::from_token(s.get_token()), s.get_token_loc());
                         s.scan(); // 跳过 designator
                         if !matches!(s.get_token(), Token::Dot) {
-                            eprintln!("identifier expected");
+                            s.error_msg("identifier expected".to_string());
                             return Err(ParseError::Resync);
                         }
                     }
@@ -863,7 +863,7 @@ impl Parser {
             self.get_node(aggr_node).unwrap(),
             AstNode::Aggregate { .. } | AstNode::ExtensionAggregate { .. }
         ) {
-            eprintln!("aggregate may not have single positional component");
+            self.error_msg("aggregate may not have single positional component".to_string());
             Ok(NodeId::ERROR)
         } else {
             Ok(aggr_node)
@@ -1036,7 +1036,7 @@ impl Parser {
                 if expr_node.is_empty() {
                     assoc_list.push(s.record_or_array_component_association());
                 } else if matches!(s.get_token(), Token::With) {
-                    eprintln!("WITH must be preceded by single expression in extension aggregate");
+                    s.error_msg("WITH must be preceded by single expression in extension aggregate".to_string());
                     return Err(ParseError::Resync);
                 } else if let AstNode::AttributeReference { attribute_name, .. } = s.get_node(expr_node).unwrap()
                     && matches!(attribute_name, AttributeKind::Range)
@@ -1051,7 +1051,7 @@ impl Parser {
                 ) || s.get_token().is_token_class_lit_or_name()
                 {
                     if !assoc_list.is_empty() {
-                        eprintln!("\"=>\" expected (positional association cannot follow named association)")
+                        s.error_msg("\"=>\" expected (positional association cannot follow named association)".to_string())
                     }
 
                     expr_list.push(expr_node);
@@ -1066,7 +1066,7 @@ impl Parser {
                 }
 
                 if s.get_token().is_token_class_eterm() {
-                    eprintln!("expecting expression or component association");
+                    s.error_msg("expecting expression or component association".to_string());
                     break;
                 }
 
@@ -1221,7 +1221,7 @@ impl Parser {
                     let logical_op = s.logical_operator();
 
                     if !prev_logical_op.is_empty() && prev_logical_op != logical_op {
-                        eprintln!("mixed logical operators in expression");
+                        s.error_msg("mixed logical operators in expression".to_string());
                         prev_logical_op = AstNodeKind::Empty;
                     } else {
                         prev_logical_op = logical_op;
@@ -1305,7 +1305,7 @@ impl Parser {
                         let logical_op = s.logical_operator();
 
                         if !matches!(prev_logical_op, AstNodeKind::Empty) && prev_logical_op != logical_op {
-                            eprintln!("mixed logical operators in expression");
+                            s.error_msg("mixed logical operators in expression".to_string());
                             prev_logical_op = AstNodeKind::Empty;
                         } else {
                             prev_logical_op = logical_op;
@@ -1369,7 +1369,7 @@ impl Parser {
                     };
 
                     if s.get_token().is_token_class_relop() {
-                        eprintln!("unexpected relational operator");
+                        s.error_msg("unexpected relational operator".to_string());
                         return Err(ParseError::Resync);
                     }
 
@@ -1500,12 +1500,12 @@ impl Parser {
                 }
 
                 if matches!(s.get_token(), Token::Dot) {
-                    eprintln!("prefix for selection is not a name");
+                    s.error_msg("prefix for selection is not a name".to_string());
                     return Err(ParseError::Resync);
                 }
 
                 if !s.token_is_at_start_of_line() && !s.get_token().is_token_class_sterm() {
-                    eprintln!("binary operator expected");
+                    s.error_msg("binary operator expected".to_string());
                     return Err(ParseError::Resync);
                 }
 
@@ -1675,10 +1675,11 @@ impl Parser {
                         if s.is_reserved_identifier(IdCheck::None) {
                             return s.identifier(IdCheck::None);
                         } else if matches!(s.get_prev_token(), Token::Comma) {
-                            eprintln!("extra \",\" ignored");
+                            s.error_msg("extra \",\" ignored".to_string());
                             return Err(ParseError::Resync);
                         } else {
-                            eprintln!("missing operand");
+                            s.error_msg(format!("tokens:{} {}", s.get_prev_token(), s.get_token()));
+                            s.error_msg("missing operand".to_string());
                             return Err(ParseError::Resync);
                         }
                     }
@@ -1765,7 +1766,7 @@ impl Parser {
                 return AstNodeKind::NotIn;
             }
             Token::Box => {
-                eprintln!("\"<>\" should be \"/=\"");
+                self.error_msg("\"<>\" should be \"/=\"".to_string());
                 AstNodeKind::OpNe
             }
             _ => unreachable!("不可解析非relop"),

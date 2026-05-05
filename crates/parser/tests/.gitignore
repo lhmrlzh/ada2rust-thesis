@@ -7,5 +7,10 @@
 
 # 测试目录文件
 !fixtures
-!fixtures/*
-!integration_test.rs
+!fixtures/**
+
+!scripts
+!scripts/**
+
+!performance_test.rs
+!parse_test.rs

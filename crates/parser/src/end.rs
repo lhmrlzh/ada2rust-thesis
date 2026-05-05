@@ -63,7 +63,7 @@ impl Parser {
     --  RECORD, but is not part of the record type definition itself.
     */
     // [x]
-    pub fn check_end(&mut self, ctx: &mut EndContext) -> bool {
+    fn check_end(&mut self, ctx: &mut EndContext) -> bool {
         self.scope_exec(|s| {
             if !matches!(s.get_token(), Token::End) {
                 ctx.end_type = SSEndType::Dummy;
@@ -474,12 +474,12 @@ impl Parser {
     // [x]
     fn output_end_deleted(&mut self, ctx: &EndContext) {
         match ctx.end_type {
-            SSEndType::Loop => eprintln!("no LOOP for this END LOOP!"),
-            SSEndType::Case => eprintln!("no CASE for this END CASE!"),
-            SSEndType::If => eprintln!("no IF for this END IF!"),
-            SSEndType::Record => eprintln!("no RECORD for this END RECORD!"),
-            SSEndType::Select => eprintln!("no SELECT for this END SELECT!"),
-            _ => eprintln!("no BEGIN for this END!"),
+            SSEndType::Loop => self.error_msg("no LOOP for this END LOOP!".to_string()),
+            SSEndType::Case => self.error_msg("no CASE for this END CASE!".to_string()),
+            SSEndType::If => self.error_msg("no IF for this END IF!".to_string()),
+            SSEndType::Record => self.error_msg("no RECORD for this END RECORD!".to_string()),
+            SSEndType::Select => self.error_msg("no SELECT for this END SELECT!".to_string()),
+            _ => self.error_msg("no BEGIN for this END!".to_string()),
         }
     }
 
@@ -494,15 +494,15 @@ impl Parser {
 
         // TODO：有一些确定打印位置的操作，目前先忽略了
         match ctx.end_type {
-            SSEndType::Case => eprintln!("expected END CASE; for CASE!"),
-            SSEndType::If => eprintln!("expected END IF; for IF!"),
-            SSEndType::Loop => eprintln!("expected END LOOP; for LOOP!"),
-            SSEndType::Record => eprintln!("expected END RECORD; for RECORD!"),
-            SSEndType::Select => eprintln!("expected END SELECT; for SELECT!"),
-            SSEndType::Name => eprintln!("expected END; for BEGIN!"),
+            SSEndType::Case => self.error_msg("expected END CASE; for CASE!".to_string()),
+            SSEndType::If => self.error_msg("expected END IF; for IF!".to_string()),
+            SSEndType::Loop => self.error_msg("expected END LOOP; for LOOP!".to_string()),
+            SSEndType::Record => self.error_msg("expected END RECORD; for RECORD!".to_string()),
+            SSEndType::Select => self.error_msg("expected END SELECT; for SELECT!".to_string()),
+            SSEndType::Name => self.error_msg("expected END; for BEGIN!".to_string()),
             _ => {
                 if !ins {
-                    eprintln!("expected END; for BEGIN!");
+                    self.error_msg("expected END; for BEGIN!".to_string());
                 } else {
                     scope.etyp = SSEndType::BadIs;
                 }
@@ -528,12 +528,12 @@ impl Parser {
 
         // TODO：有一些确定打印位置的操作，目前先忽略了 [par-endh.adb:880-931]
         match ctx.end_type {
-            SSEndType::Case => eprintln!("missing END CASE; for CASE!"),
-            SSEndType::If => eprintln!("missing END IF; for IF!"),
-            SSEndType::Loop => eprintln!("missing END LOOP; for LOOP!"),
-            SSEndType::Record => eprintln!("missing END RECORD; for RECORD!"),
-            SSEndType::Select => eprintln!("missing END SELECT; for SELECT!"),
-            SSEndType::Name => eprintln!("missing END; for BEGIN!"),
+            SSEndType::Case => self.error_msg("missing END CASE; for CASE!".to_string()),
+            SSEndType::If => self.error_msg("missing END IF; for IF!".to_string()),
+            SSEndType::Loop => self.error_msg("missing END LOOP; for LOOP!".to_string()),
+            SSEndType::Record => self.error_msg("missing END RECORD; for RECORD!".to_string()),
+            SSEndType::Select => self.error_msg("missing END SELECT; for SELECT!".to_string()),
+            SSEndType::Name => self.error_msg("missing END; for BEGIN!".to_string()),
             _ => scope.etyp = SSEndType::BadIs,
         }
     }
@@ -594,13 +594,13 @@ impl Parser {
                             ))
                     {
                         self.t_semicolon();
-                        eprintln!("duplicate end line ignored");
+                        self.error_msg("duplicate end line ignored".to_string());
                         dup_found = true;
                     }
+                }
 
-                    if !dup_found {
-                        self.restore_scan_state(scan_state);
-                    }
+                if !dup_found {
+                    self.restore_scan_state(scan_state);
                 }
             }
 

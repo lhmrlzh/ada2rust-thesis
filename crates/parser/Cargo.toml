@@ -7,3 +7,10 @@ edition = "2024"
 lexer = { path = "../lexer" }
 phf = { version = "0.13", features = ["macros"] }
 strum = { version = "0.28", features = ["derive"] }
+
+[dev-dependencies]
+libc = "0.2"
+
+[features]
+default = ["recycle-nodes"]
+recycle-nodes = []

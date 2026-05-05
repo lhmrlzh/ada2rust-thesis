@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::{hash::Hash, ops::RangeInclusive, usize};
 use strum::EnumDiscriminants;
 
@@ -6,9 +7,31 @@ use lexer::token::Token;
 
 use crate::common::NO_LOC;
 use crate::mem::NodeId;
-use crate::mode::Mode;
 use crate::names::PragmaKind;
 use crate::parser::Parser;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Mode {
+    #[default]
+    In = 1,
+    Out = 2,
+    InOut = 3,
+}
+
+impl TryFrom<u8> for Mode {
+    type Error = ();
+
+    #[inline]
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Mode::In),
+            2 => Ok(Mode::Out),
+            3 => Ok(Mode::InOut),
+            _ => Err(()),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, EnumDiscriminants)]
 #[strum_discriminants(name(AstNodeKind))] // 自动生成名为 AstNodeKind 的 Enum
@@ -791,7 +814,7 @@ pub enum AstNode {
         explicit_actual_parameter: NodeId,
     },
     ParameterSpecification {
-        defining_identifer: NodeId,
+        defining_identifier: NodeId,
         parameter_type: NodeId,
         mode: Option<Mode>,
         expression: NodeId,
@@ -964,6 +987,846 @@ impl AstNode {
 
 impl AstNode {
     #[inline]
+
+    /// Returns all child NodeIds for tree traversal.
+    pub fn child_ids(&self) -> Vec<NodeId> {
+        match self {
+            Self::UnusedAtStart
+            | Self::Empty
+            | Self::Error
+            | Self::ExpandedName
+            | Self::Identifier(_)
+            | Self::OperatorSymbol(_)
+            | Self::CharacterLiteral(_)
+            | Self::IntegerLiteral(_)
+            | Self::RealLiteral(_)
+            | Self::StringLiteral(_)
+            | Self::Null
+            | Self::Reference
+            | Self::SubprogramInfo
+            | Self::TypeConversion
+            | Self::UncheckedExpression
+            | Self::UncheckedTypeConversion
+            | Self::RaiseConstraintError
+            | Self::RaiseProgramError
+            | Self::RaiseStorageError
+            | Self::FreezeEntity
+            | Self::CompilationUnitAux
+            | Self::ImplicitLabelDeclaration
+            | Self::EntryCallStatement
+            | Self::FreeStatement
+            | Self::NullStatement
+            | Self::OthersChoice
+            | Self::ItypeReference
+            | Self::FormalDecimalFixedPointDefinition
+            | Self::FormalDiscreteTypeDefinition
+            | Self::FormalFloatingPointDefinition
+            | Self::FormalModularTypeDefinition
+            | Self::FormalOrdinaryFixedPointDefinition
+            | Self::FormalSignedIntegerTypeDefinition
+            | Self::FormalPrivateTypeDefinition { .. }
+            | Self::ValidateUncheckedConversion
+            | Self::WithTypeClause
+            | Self::UnusedAtEnd
+            | Self::DefiningCharacterLiteral(_)
+            | Self::DefiningIdentifier(_)
+            | Self::DefiningOperatorSymbol(_)
+            | Self::OpRotateLeft
+            | Self::OpRotateRight
+            | Self::OpShiftLeft
+            | Self::OpShiftRight
+            | Self::OpShiftRightArithmetic
+            | Self::ConditionalExpression
+            | Self::ExceptionDeclaration { .. }
+            | Self::NumberDeclaration { .. } => Vec::new(),
+
+            // Representation clauses
+            Self::AtClause { identifier, expression } => vec![*identifier, *expression],
+            Self::ComponentClause {
+                component_name,
+                position,
+                first_bit,
+                last_bit,
+            } => {
+                vec![*component_name, *position, *first_bit, *last_bit]
+            }
+            Self::EnumerationRepresentationClause {
+                identifier,
+                array_aggregate,
+            } => {
+                vec![*identifier, *array_aggregate]
+            }
+            Self::ModClause { expression } => vec![*expression],
+            Self::RecordRepresentationClause {
+                identifier,
+                mod_clause,
+                component_clauses,
+            } => {
+                let mut v = vec![*identifier, *mod_clause];
+                v.extend(component_clauses);
+                v
+            }
+            Self::AttributeDefinitionClause { name, expression, .. } => vec![*name, *expression],
+            Self::Pragma {
+                argument_associations, ..
+            } => argument_associations.clone(),
+            Self::PragmaArgumentAssociation { expression, .. } => vec![*expression],
+
+            // Binary ops
+            Self::OpAdd { left_opnd, right_opnd }
+            | Self::OpConcat { left_opnd, right_opnd }
+            | Self::OpExpon { left_opnd, right_opnd }
+            | Self::OpSubtract { left_opnd, right_opnd }
+            | Self::OpDivide { left_opnd, right_opnd }
+            | Self::OpMod { left_opnd, right_opnd }
+            | Self::OpMultiply { left_opnd, right_opnd }
+            | Self::OpRem { left_opnd, right_opnd }
+            | Self::OpAnd { left_opnd, right_opnd }
+            | Self::OpEq { left_opnd, right_opnd }
+            | Self::OpGe { left_opnd, right_opnd }
+            | Self::OpGt { left_opnd, right_opnd }
+            | Self::OpLe { left_opnd, right_opnd }
+            | Self::OpLt { left_opnd, right_opnd }
+            | Self::OpNe { left_opnd, right_opnd }
+            | Self::OpOr { left_opnd, right_opnd }
+            | Self::OpXor { left_opnd, right_opnd }
+            | Self::AndThen { left_opnd, right_opnd }
+            | Self::OrElse { left_opnd, right_opnd }
+            | Self::In { left_opnd, right_opnd }
+            | Self::NotIn { left_opnd, right_opnd } => vec![*left_opnd, *right_opnd],
+
+            // Unary ops
+            Self::OpAbs { right_opnd }
+            | Self::OpMinus { right_opnd }
+            | Self::OpNot { right_opnd }
+            | Self::OpPlus { right_opnd } => vec![*right_opnd],
+
+            // Expressions
+            Self::AttributeReference { prefix, expression, .. } => vec![*prefix, *expression],
+            Self::ExplicitDereference { prefix } => vec![*prefix],
+            Self::FunctionCall {
+                name,
+                parameter_associations,
+            } => {
+                let mut v = vec![*name];
+                v.extend(parameter_associations);
+                v
+            }
+            Self::IndexedComponent { prefix, expressions } => {
+                let mut v = vec![*prefix];
+                v.extend(expressions);
+                v
+            }
+            Self::ProcedureCallStatement {
+                name,
+                parameter_associations,
+            } => {
+                let mut v = vec![*name];
+                v.extend(parameter_associations);
+                v
+            }
+            Self::QualifiedExpression {
+                subtype_mark,
+                expression,
+            } => vec![*subtype_mark, *expression],
+            Self::Aggregate {
+                expressions,
+                component_associations,
+                ..
+            } => {
+                let mut v = expressions.clone();
+                v.extend(component_associations);
+                v
+            }
+            Self::Allocator { expression } => vec![*expression],
+            Self::ExtensionAggregate {
+                ancestor_part,
+                expressions,
+                component_associations,
+                ..
+            } => {
+                let mut v = vec![*ancestor_part];
+                v.extend(expressions);
+                v.extend(component_associations);
+                v
+            }
+            Self::Range { low_bound, high_bound } => vec![*low_bound, *high_bound],
+            Self::SelectedComponent { prefix, selector_name } => vec![*prefix, *selector_name],
+            Self::Slice { prefix, discrete_range } => vec![*prefix, *discrete_range],
+            Self::SubtypeIndication {
+                subtype_mark,
+                constraint,
+            } => {
+                let mut v = vec![*subtype_mark];
+                if constraint.is_valid() {
+                    v.push(*constraint);
+                }
+                v
+            }
+
+            // Declarations
+            Self::ComponentDeclaration {
+                defining_identifier,
+                component_definition,
+                expression,
+            } => {
+                vec![*defining_identifier, *component_definition, *expression]
+            }
+            Self::EntryDeclaration {
+                defining_identifier,
+                discrete_subtype_definition,
+                parameter_specifications,
+            } => {
+                let mut v = vec![*defining_identifier, *discrete_subtype_definition];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::FormalObjectDeclaration {
+                defining_identifier,
+                subtype_mark,
+                expression,
+                ..
+            } => {
+                vec![*defining_identifier, *subtype_mark, *expression]
+            }
+            Self::FormalTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                formal_type_definition,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier, *formal_type_definition];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::FullTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                type_definition,
+            } => {
+                let mut v = vec![*defining_identifier, *type_definition];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::IncompleteTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::LoopParameterSpecification {
+                defining_identifier,
+                discrete_subtype_definition,
+                ..
+            } => {
+                vec![*defining_identifier, *discrete_subtype_definition]
+            }
+            Self::ObjectDeclaration {
+                defining_identifier,
+                object_definition,
+                expression,
+                ..
+            } => {
+                vec![*defining_identifier, *object_definition, *expression]
+            }
+            Self::ProtectedTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                protected_definition,
+            } => {
+                let mut v = vec![*defining_identifier, *protected_definition];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::PrivateExtensionDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                subtype_indication,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier, *subtype_indication];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::PrivateTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::SubtypeDeclaration {
+                defining_identifier,
+                subtype_indication,
+            } => {
+                vec![*defining_identifier, *subtype_indication]
+            }
+            Self::FunctionSpecification {
+                defining_unit_name,
+                parameter_specifications,
+                subtype_mark,
+            } => {
+                let mut v = vec![*defining_unit_name, *subtype_mark];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::ProcedureSpecification {
+                defining_unit_name,
+                parameter_specifications,
+            } => {
+                let mut v = vec![*defining_unit_name];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::EntryIndexSpecification {
+                defining_identifier,
+                discrete_subtype_definition,
+            } => {
+                vec![*defining_identifier, *discrete_subtype_definition]
+            }
+            Self::AccessFunctionDefinition {
+                parameter_specifications,
+                subtype_mark,
+                ..
+            } => {
+                let mut v = vec![*subtype_mark];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::AccessProcedureDefinition {
+                parameter_specifications,
+                ..
+            } => parameter_specifications.clone(),
+            Self::TaskTypeDeclaration {
+                defining_identifier,
+                discriminant_specifications,
+                task_definition,
+            } => {
+                let mut v = vec![*defining_identifier, *task_definition];
+                v.extend(discriminant_specifications);
+                v
+            }
+            Self::PackageBodyStub { defining_identifier }
+            | Self::ProtectedBodyStub { defining_identifier }
+            | Self::TaskBodyStub { defining_identifier } => vec![*defining_identifier],
+            Self::SubprogramBodyStub { specification } => vec![*specification],
+            Self::FunctionInstantiation {
+                defining_unit_name,
+                name,
+                generic_associations,
+            }
+            | Self::PackageInstantiation {
+                defining_unit_name,
+                name,
+                generic_associations,
+            }
+            | Self::ProcedureInstantiation {
+                defining_unit_name,
+                name,
+                generic_associations,
+            } => {
+                let mut v = vec![*defining_unit_name, *name];
+                v.extend(generic_associations);
+                v
+            }
+            Self::PackageBody {
+                defining_unit_name,
+                declarations,
+                handled_statement_sequence,
+                ..
+            } => {
+                let mut v = vec![*defining_unit_name, *handled_statement_sequence];
+                v.extend(declarations);
+                v
+            }
+            Self::SubprogramBody {
+                specification,
+                declarations,
+                handled_statement_sequence,
+                ..
+            } => {
+                let mut v = vec![*specification, *handled_statement_sequence];
+                v.extend(declarations);
+                v
+            }
+            Self::ProtectedBody {
+                defining_identifier,
+                declarations,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier];
+                v.extend(declarations);
+                v
+            }
+            Self::TaskBody {
+                defining_identifier,
+                declarations,
+                handled_statement_sequence,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier, *handled_statement_sequence];
+                v.extend(declarations);
+                v
+            }
+            Self::PackageDeclaration { specification } => vec![*specification],
+            Self::SingleTaskDeclaration {
+                defining_identifier,
+                task_definition,
+            } => {
+                vec![*defining_identifier, *task_definition]
+            }
+            Self::SubprogramDeclaration { specification } => vec![*specification],
+            Self::UsePackageClause { names } => names.clone(),
+            Self::GenericPackageDeclaration {
+                specification,
+                generic_formal_declarations,
+            } => {
+                let mut v = vec![*specification];
+                v.extend(generic_formal_declarations);
+                v
+            }
+            Self::GenericSubprogramDeclaration {
+                specification,
+                generic_formal_declarations,
+            } => {
+                let mut v = vec![*specification];
+                v.extend(generic_formal_declarations);
+                v
+            }
+            Self::ConstrainedArrayDefinition {
+                discrete_subtype_definitions,
+                component_definition,
+            } => {
+                let mut v = vec![*component_definition];
+                v.extend(discrete_subtype_definitions);
+                v
+            }
+            Self::UnconstrainedArrayDefinition {
+                subtype_marks,
+                component_definition,
+            } => {
+                let mut v = vec![*component_definition];
+                v.extend(subtype_marks);
+                v
+            }
+            Self::ExceptionRenamingDeclaration {
+                defining_identifier,
+                name,
+            } => vec![*defining_identifier, *name],
+            Self::ObjectRenamingDeclaration {
+                defining_identifier,
+                subtype_mark,
+                name,
+            } => {
+                vec![*defining_identifier, *subtype_mark, *name]
+            }
+            Self::PackageRenamingDeclaration {
+                defining_unit_name,
+                name,
+            } => vec![*defining_unit_name, *name],
+            Self::SubprogramRenamingDeclaration { name, specification } => vec![*name, *specification],
+            Self::GenericFunctionRenamingDeclaration {
+                defining_unit_name,
+                name,
+            }
+            | Self::GenericPackageRenamingDeclaration {
+                defining_unit_name,
+                name,
+            }
+            | Self::GenericProcedureRenamingDeclaration {
+                defining_unit_name,
+                name,
+            } => vec![*defining_unit_name, *name],
+            Self::AbortStatement { names } => names.clone(),
+            Self::AcceptStatement {
+                entry_direct_name,
+                parameter_specifications,
+                entry_index,
+                handled_statement_sequence,
+            } => {
+                let mut v = vec![*entry_direct_name, *entry_index, *handled_statement_sequence];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::AssignmentStatement { name, expression } => vec![*name, *expression],
+            Self::AsynchronousSelect {
+                triggering_alternative,
+                abortable_part,
+            } => vec![*triggering_alternative, *abortable_part],
+            Self::BlockStatement {
+                identifier,
+                declarations,
+                handled_statement_sequence,
+                ..
+            } => {
+                let mut v = vec![*identifier, *handled_statement_sequence];
+                v.extend(declarations);
+                v
+            }
+            Self::CaseStatement {
+                expression,
+                alternatives,
+            } => {
+                let mut v = vec![*expression];
+                v.extend(alternatives);
+                v
+            }
+            Self::CodeStatement { expression } => vec![*expression],
+            Self::ConditionalEntryCall {
+                entry_call_alternative,
+                else_statements,
+            } => {
+                let mut v = vec![*entry_call_alternative];
+                v.extend(else_statements);
+                v
+            }
+            Self::DelayRelativeStatement { expression } | Self::DelayUntilStatement { expression } => vec![*expression],
+            Self::GotoStatement { name } => vec![*name],
+            Self::LoopStatement {
+                identifier,
+                iteration_scheme,
+                statements,
+                ..
+            } => {
+                let mut v = vec![*identifier, *iteration_scheme];
+                v.extend(statements);
+                v
+            }
+            Self::RaiseStatement { name } => vec![*name],
+            Self::RequeueStatement { name, .. } => vec![*name],
+            Self::ReturnStatement { expression } => vec![*expression],
+            Self::SelectiveAccept {
+                selective_alternatives,
+                else_statements,
+            } => {
+                let mut v = selective_alternatives.clone();
+                v.extend(else_statements);
+                v
+            }
+            Self::TimedEntryCall {
+                entry_call_alternative,
+                delay_alternative,
+            } => {
+                vec![*entry_call_alternative, *delay_alternative]
+            }
+            Self::ExitStatement { name, condition } => vec![*name, *condition],
+            Self::IfStatement {
+                condition,
+                then_statements,
+                elsif_parts,
+                else_statements,
+            } => {
+                let mut v = vec![*condition];
+                v.extend(then_statements);
+                v.extend(elsif_parts);
+                v.extend(else_statements);
+                v
+            }
+            Self::AcceptAlternative {
+                accept_statement,
+                statements,
+                condition,
+            } => {
+                let mut v = vec![*accept_statement, *condition];
+                v.extend(statements);
+                v
+            }
+            Self::DelayAlternative {
+                delay_statement,
+                statements,
+                condition,
+            } => {
+                let mut v = vec![*delay_statement, *condition];
+                v.extend(statements);
+                v
+            }
+            Self::ElsifPart {
+                condition,
+                then_statements,
+            } => {
+                let mut v = vec![*condition];
+                v.extend(then_statements);
+                v
+            }
+            Self::EntryBodyFormalPart {
+                entry_index_specification,
+                parameter_specifications,
+                condition,
+            } => {
+                let mut v = vec![*entry_index_specification, *condition];
+                v.extend(parameter_specifications);
+                v
+            }
+            Self::IterationScheme {
+                condition,
+                loop_parameter_specification,
+            } => {
+                vec![*condition, *loop_parameter_specification]
+            }
+            Self::TerminateAlternative { condition } => vec![*condition],
+            Self::AbortablePart { statements } => statements.clone(),
+            Self::AbstractSubprogramDeclaration { specification } => vec![*specification],
+            Self::AccessDefinition { subtype_mark } => vec![*subtype_mark],
+            Self::AccessToObjectDefinition { subtype_indication, .. } => vec![*subtype_indication],
+            Self::CaseStatementAlternative {
+                discrete_choices,
+                statements,
+            } => {
+                let mut v = discrete_choices.clone();
+                v.extend(statements);
+                v
+            }
+            Self::CompilationUnit {
+                context_items,
+                unit,
+                aux_decls_node,
+                ..
+            } => {
+                let mut v = context_items.clone();
+                v.push(*unit);
+                if aux_decls_node.is_valid() {
+                    v.push(*aux_decls_node);
+                }
+                v
+            }
+            Self::ComponentAssociation { choices, expression } => {
+                let mut v = choices.clone();
+                v.push(*expression);
+                v
+            }
+            Self::ComponentDefinition { subtype_indication, .. } => vec![*subtype_indication],
+            Self::ComponentList {
+                component_items,
+                variant_part,
+                ..
+            } => {
+                let mut v = component_items.clone();
+                if variant_part.is_valid() {
+                    v.push(*variant_part);
+                }
+                v
+            }
+            Self::DerivedTypeDefinition {
+                subtype_indication,
+                record_extension_part,
+                ..
+            } => {
+                let mut v = vec![*subtype_indication];
+                if record_extension_part.is_valid() {
+                    v.push(*record_extension_part);
+                }
+                v
+            }
+            Self::DecimalFixedPointDefinition {
+                delta_expression,
+                digits_expression,
+                real_range_specification,
+            } => {
+                vec![*delta_expression, *digits_expression, *real_range_specification]
+            }
+            Self::DefiningProgramUnitName {
+                name,
+                defining_identifier,
+            } => vec![*name, *defining_identifier],
+            Self::DeltaConstraint {
+                delta_expression,
+                range_constraint,
+            } => vec![*delta_expression, *range_constraint],
+            Self::Designator { name, identifier } => vec![*name, *identifier],
+            Self::DigitsConstraint {
+                digits_expression,
+                range_constraint,
+            } => vec![*digits_expression, *range_constraint],
+            Self::DiscriminantAssociation {
+                selector_names,
+                expression,
+            } => {
+                let mut v = selector_names.clone();
+                v.push(*expression);
+                v
+            }
+            Self::DiscriminantSpecification {
+                defining_identifier,
+                discriminant_type,
+                expression,
+            } => {
+                vec![*defining_identifier, *discriminant_type, *expression]
+            }
+            Self::EnumerationTypeDefinition { literals } => literals.clone(),
+            Self::EntryBody {
+                defining_identifier,
+                entry_body_formal_part,
+                condition,
+                declarations,
+                handled_statement_sequence,
+                ..
+            } => {
+                let mut v = vec![
+                    *defining_identifier,
+                    *entry_body_formal_part,
+                    *condition,
+                    *handled_statement_sequence,
+                ];
+                v.extend(declarations);
+                v
+            }
+            Self::EntryCallAlternative {
+                entry_call_statement,
+                statements,
+            } => {
+                let mut v = vec![*entry_call_statement];
+                v.extend(statements);
+                v
+            }
+            Self::ExceptionHandler {
+                exception_choices,
+                choice_parameter,
+                statements,
+            } => {
+                let mut v = exception_choices.clone();
+                if choice_parameter.is_valid() {
+                    v.push(*choice_parameter);
+                }
+                v.extend(statements);
+                v
+            }
+            Self::FloatingPointDefinition {
+                digits_expression,
+                real_range_specification,
+            } => {
+                vec![*digits_expression, *real_range_specification]
+            }
+            Self::FormalSubprogramDeclaration {
+                specification,
+                default_name,
+                ..
+            } => {
+                let mut v = vec![*specification];
+                if default_name.is_valid() {
+                    v.push(*default_name);
+                }
+                v
+            }
+            Self::FormalDerivedTypeDefinition { subtype_mark, .. } => vec![*subtype_mark],
+            Self::FormalPackageDeclaration {
+                defining_identifier,
+                name,
+                generic_associations,
+                ..
+            } => {
+                let mut v = vec![*defining_identifier, *name];
+                v.extend(generic_associations);
+                v
+            }
+            Self::GenericAssociation {
+                selector_name,
+                explicit_generic_actual_parameter,
+            } => {
+                vec![*selector_name, *explicit_generic_actual_parameter]
+            }
+            Self::HandledSequenceOfStatements {
+                statements,
+                exception_handlers,
+            } => {
+                let mut v = statements.clone();
+                v.extend(exception_handlers);
+                v
+            }
+            Self::IndexOrDiscriminantConstraint { constraints } => constraints.clone(),
+            Self::Label { identifier } => vec![*identifier],
+            Self::ModularTypeDefinition { expression } => vec![*expression],
+            Self::NumberDeclaration {
+                defining_identifier,
+                expression,
+            } => vec![*defining_identifier, *expression],
+            Self::OrdinaryFixedPointDefinition {
+                delta_expression,
+                real_range_specification,
+            } => {
+                vec![*delta_expression, *real_range_specification]
+            }
+            Self::PackageSpecification {
+                defining_unit_name,
+                visible_declarations,
+                private_declarations,
+            } => {
+                let mut v = vec![*defining_unit_name];
+                v.extend(visible_declarations);
+                v.extend(private_declarations);
+                v
+            }
+            Self::ParameterAssociation {
+                selector_name,
+                explicit_actual_parameter,
+            } => {
+                vec![*selector_name, *explicit_actual_parameter]
+            }
+            Self::ParameterSpecification {
+                defining_identifier,
+                parameter_type,
+                expression,
+                ..
+            } => {
+                vec![*defining_identifier, *parameter_type, *expression]
+            }
+            Self::ProtectedDefinition {
+                visible_declarations,
+                private_declarations,
+            } => {
+                let mut v = visible_declarations.clone();
+                v.extend(private_declarations);
+                v
+            }
+            Self::RangeConstraint { range_expression } => vec![*range_expression],
+            Self::RealRangeSpecification { low_bound, high_bound } => vec![*low_bound, *high_bound],
+            Self::RecordDefinition { component_list, .. } => vec![*component_list],
+            Self::SignedIntegerTypeDefinition { low_bound, high_bound } => vec![*low_bound, *high_bound],
+            Self::SingleProtectedDeclaration {
+                defining_identifier,
+                protected_definition,
+            } => {
+                vec![*defining_identifier, *protected_definition]
+            }
+            Self::Subunit { name, proper_body } => vec![*name, *proper_body],
+            Self::TaskDefinition {
+                visible_declarations,
+                private_declarations,
+            } => {
+                let mut v = visible_declarations.clone();
+                v.extend(private_declarations);
+                v
+            }
+            Self::TriggeringAlternative {
+                triggering_statement,
+                statements,
+            } => {
+                let mut v = vec![*triggering_statement];
+                v.extend(statements);
+                v
+            }
+            Self::UseTypeClause { subtype_marks } => subtype_marks.clone(),
+            Self::Variant {
+                discrete_choices,
+                component_list,
+            } => {
+                let mut v = discrete_choices.clone();
+                v.push(*component_list);
+                v
+            }
+            Self::VariantPart { name, variants } => {
+                let mut v = vec![*name];
+                v.extend(variants);
+                v
+            }
+            Self::WithClause { name } => vec![*name],
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         matches!(self, AstNode::Empty)
     }
@@ -1046,8 +1909,36 @@ pub struct AstNodeMetadata {
     pub(crate) parent_count: usize,
     pub(crate) end_label: NodeId,
     pub(crate) comes_from_source: bool,
-    pub(crate) pragmas_before: Vec<NodeId>, // 在该 node 前的 pragma
-    pub(crate) pragmas_after: Vec<NodeId>,  // 在该 node 后的 pragma
+    pub(crate) pragmas_before: Vec<NodeId>, // 紧邻该 node 之前出现的 pragma（解析该 node 前由 TriviaCollector 收集）
+    pub(crate) pragmas_after: Vec<NodeId>,  // 紧邻该 node 之后出现的 pragma（同行或 scope 关闭前）
+    /// 该 node 之前出现的独立行注释。
+    ///
+    /// 在 parser 消费到下一个有意义 token 之前，由 TriviaCollector 从 token 流中截获并挂载到
+    /// 下一个被创建的 AST 节点上。
+    pub(crate) leading_comments: Vec<String>,
+    /// 该 node 同一行尾部出现的注释（`-- comment` 形式）。
+    ///
+    /// 判定依据：注释 token 与上一个 meaningful token 处于同一源代码行。
+    /// 对应 Ada 中位于语句/声明末尾的行内注释。
+    pub(crate) trailing_inline: Option<String>,
+    /// 该 node 作用域闭合前、无后续节点认领的注释块。
+    ///
+    /// 当 parser 遇到 `end`、`end if`、`end loop` 等闭合标记时，
+    /// 若 TriviaCollector 中仍有未认领的前置注释，则归入当前作用域节点的此字段。
+    /// 对非作用域节点始终为空。
+    pub(crate) trailing_block: Vec<String>,
+}
+
+impl AstNodeMetadata {
+    pub fn leading_comments(&self) -> &[String] {
+        &self.leading_comments
+    }
+    pub fn trailing_inline(&self) -> Option<&str> {
+        self.trailing_inline.as_deref()
+    }
+    pub fn trailing_block(&self) -> &[String] {
+        &self.trailing_block
+    }
 }
 
 impl Default for AstNodeMetadata {
@@ -1060,41 +1951,67 @@ impl Default for AstNodeMetadata {
             comes_from_source: true,
             pragmas_before: Vec::new(),
             pragmas_after: Vec::new(),
+            leading_comments: Vec::new(),
+            trailing_inline: None,
+            trailing_block: Vec::new(),
         }
     }
 }
 
 impl Parser {
     pub fn dump_node(&self, node: NodeId) {
-        self.dump_node_impl(node, 0);
+        self.dump_node_to(&mut std::io::stdout(), node);
     }
 
-    fn dump_node_impl(&self, node: NodeId, indent: usize) {
+    pub fn dump_node_to(&self, writer: &mut impl Write, node: NodeId) {
+        self.dump_node_impl(writer, node, 0);
+    }
+
+    pub fn dump_node_to_string(&self, node: NodeId) -> String {
+        let mut buf = Vec::new();
+        self.dump_node_to(&mut buf, node);
+        String::from_utf8(buf).unwrap_or_default()
+    }
+
+    fn dump_node_impl(&self, writer: &mut impl Write, node: NodeId, indent: usize) {
         let indent_str = "  ".repeat(indent);
 
         let ast_node = match self.get_node(node) {
             Some(node) => node,
             None => {
                 if node.is_empty() {
-                    println!("{}AstNode::EMPTY", indent_str);
+                    writeln!(writer, "{}AstNode::EMPTY", indent_str).unwrap();
                 } else if node.is_error() {
-                    println!("{}AstNode::ERROR", indent_str);
+                    writeln!(writer, "{}AstNode::ERROR", indent_str).unwrap();
                 } else {
-                    println!("{}Error NodeId: {:?}", indent_str, node);
+                    writeln!(writer, "{}Error NodeId: {:?}", indent_str, node).unwrap();
                 }
                 return;
             }
         };
 
+        // 输出 metadata 中的注释信息（调试用）
+        if let Some(meta) = self.node_table.get_metadata(node) {
+            if !meta.leading_comments.is_empty() {
+                let _ = writeln!(writer, "{}  leading: {:?}", indent_str, meta.leading_comments);
+            }
+            if let Some(ref c) = meta.trailing_inline {
+                let _ = writeln!(writer, "{}  trailing_inline: {:?}", indent_str, c);
+            }
+            if !meta.trailing_block.is_empty() {
+                let _ = writeln!(writer, "{}  trailing_block: {:?}", indent_str, meta.trailing_block);
+            }
+        }
+
         match ast_node {
-            AstNode::UnusedAtStart => println!("{}UnusedAtStart", indent_str),
+            AstNode::UnusedAtStart => writeln!(writer, "{}UnusedAtStart", indent_str).unwrap(),
             AstNode::AtClause { identifier, expression } => {
-                println!("{}AtClause {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AtClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ComponentClause {
                 component_name,
@@ -1102,405 +2019,413 @@ impl Parser {
                 first_bit,
                 last_bit,
             } => {
-                println!("{}ComponentClause {{", indent_str);
-                println!("{}  component_name:", indent_str);
-                self.dump_node_impl(*component_name, indent + 2);
-                println!("{}  position:", indent_str);
-                self.dump_node_impl(*position, indent + 2);
-                println!("{}  first_bit:", indent_str);
-                self.dump_node_impl(*first_bit, indent + 2);
-                println!("{}  last_bit:", indent_str);
-                self.dump_node_impl(*last_bit, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ComponentClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  component_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_name, indent + 2);
+                writeln!(writer, "{}  position:", indent_str).unwrap();
+                self.dump_node_impl(writer, *position, indent + 2);
+                writeln!(writer, "{}  first_bit:", indent_str).unwrap();
+                self.dump_node_impl(writer, *first_bit, indent + 2);
+                writeln!(writer, "{}  last_bit:", indent_str).unwrap();
+                self.dump_node_impl(writer, *last_bit, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EnumerationRepresentationClause {
                 identifier,
                 array_aggregate,
             } => {
-                println!("{}EnumerationRepresentationClause {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
-                println!("{}  array_aggregate:", indent_str);
-                self.dump_node_impl(*array_aggregate, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}EnumerationRepresentationClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
+                writeln!(writer, "{}  array_aggregate:", indent_str).unwrap();
+                self.dump_node_impl(writer, *array_aggregate, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ModClause { expression } => {
-                println!("{}ModClause {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ModClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::RecordRepresentationClause {
                 identifier,
                 mod_clause,
                 component_clauses,
             } => {
-                println!("{}RecordRepresentationClause {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
+                writeln!(writer, "{}RecordRepresentationClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
                 if !mod_clause.is_empty() {
-                    println!("{}  mod_clause:", indent_str);
-                    self.dump_node_impl(*mod_clause, indent + 2);
+                    writeln!(writer, "{}  mod_clause:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *mod_clause, indent + 2);
                 }
                 if !component_clauses.is_empty() {
-                    println!("{}  component_clauses: [", indent_str);
+                    writeln!(writer, "{}  component_clauses: [", indent_str).unwrap();
                     for clause in component_clauses {
-                        self.dump_node_impl(*clause, indent + 2);
+                        self.dump_node_impl(writer, *clause, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AttributeDefinitionClause {
                 name,
                 expression,
                 chars,
             } => {
-                println!("{}AttributeDefinitionClause {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}  chars: {:?}", indent_str, chars);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AttributeDefinitionClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}  chars: {:?}", indent_str, chars).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::Empty => println!("{}Empty", indent_str),
+            AstNode::Empty => writeln!(writer, "{}Empty", indent_str).unwrap(),
             AstNode::Pragma {
                 name,
                 argument_associations,
             } => {
-                println!("{}Pragma {{", indent_str);
-                println!("{}  name: {:?}", indent_str, name);
+                writeln!(writer, "{}Pragma {{", indent_str).unwrap();
+                writeln!(writer, "{}  name: {:?}", indent_str, name).unwrap();
                 if !argument_associations.is_empty() {
-                    println!("{}  argument_associations: [", indent_str);
+                    writeln!(writer, "{}  argument_associations: [", indent_str).unwrap();
                     for assoc in argument_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PragmaArgumentAssociation { ident, expression } => {
-                println!("{}PragmaArgumentAssociation {{", indent_str);
-                println!("{}  ident: {:?}", indent_str, ident);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}PragmaArgumentAssociation {{", indent_str).unwrap();
+                writeln!(writer, "{}  ident: {:?}", indent_str, ident).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::Error => println!("{}Error", indent_str),
-            AstNode::DefiningCharacterLiteral(c) => println!("{}DefiningCharacterLiteral('{}')", indent_str, c),
-            AstNode::DefiningIdentifier(name) => println!("{}DefiningIdentifier({})", indent_str, name),
-            AstNode::DefiningOperatorSymbol(op_kind) => println!("{}DefiningOperatorSymbol({:?})", indent_str, op_kind),
-            AstNode::ExpandedName => println!("{}ExpandedName", indent_str),
-            AstNode::Identifier(name) => println!("{}Identifier({})", indent_str, name),
-            AstNode::OperatorSymbol(op_kind) => println!("{}OperatorSymbol({:?})", indent_str, op_kind),
-            AstNode::CharacterLiteral(c) => println!("{}CharacterLiteral('{}')", indent_str, c),
+            AstNode::Error => writeln!(writer, "{}Error", indent_str).unwrap(),
+            AstNode::DefiningCharacterLiteral(c) => {
+                writeln!(writer, "{}DefiningCharacterLiteral('{}')", indent_str, c).unwrap()
+            }
+            AstNode::DefiningIdentifier(name) => {
+                writeln!(writer, "{}DefiningIdentifier({})", indent_str, name).unwrap()
+            }
+            AstNode::DefiningOperatorSymbol(op_kind) => {
+                writeln!(writer, "{}DefiningOperatorSymbol({:?})", indent_str, op_kind).unwrap()
+            }
+            AstNode::ExpandedName => writeln!(writer, "{}ExpandedName", indent_str).unwrap(),
+            AstNode::Identifier(name) => writeln!(writer, "{}Identifier({})", indent_str, name).unwrap(),
+            AstNode::OperatorSymbol(op_kind) => {
+                writeln!(writer, "{}OperatorSymbol({:?})", indent_str, op_kind).unwrap()
+            }
+            AstNode::CharacterLiteral(c) => writeln!(writer, "{}CharacterLiteral('{}')", indent_str, c).unwrap(),
             AstNode::OpAdd { left_opnd, right_opnd } => {
-                println!("{}OpAdd {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpAdd {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpConcat { left_opnd, right_opnd } => {
-                println!("{}OpConcat {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpConcat {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpExpon { left_opnd, right_opnd } => {
-                println!("{}OpExpon {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpExpon {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpSubtract { left_opnd, right_opnd } => {
-                println!("{}OpSubtract {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpSubtract {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpDivide { left_opnd, right_opnd } => {
-                println!("{}OpDivide {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpDivide {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpMod { left_opnd, right_opnd } => {
-                println!("{}OpMod {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpMod {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpMultiply { left_opnd, right_opnd } => {
-                println!("{}OpMultiply {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpMultiply {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpRem { left_opnd, right_opnd } => {
-                println!("{}OpRem {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpRem {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpAnd { left_opnd, right_opnd } => {
-                println!("{}OpAnd {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpAnd {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpEq { left_opnd, right_opnd } => {
-                println!("{}OpEq {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpEq {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpGe { left_opnd, right_opnd } => {
-                println!("{}OpGe {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpGe {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpGt { left_opnd, right_opnd } => {
-                println!("{}OpGt {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpGt {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpLe { left_opnd, right_opnd } => {
-                println!("{}OpLe {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpLe {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpLt { left_opnd, right_opnd } => {
-                println!("{}OpLt {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpLt {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpNe { left_opnd, right_opnd } => {
-                println!("{}OpNe {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpNe {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpOr { left_opnd, right_opnd } => {
-                println!("{}OpOr {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpOr {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpXor { left_opnd, right_opnd } => {
-                println!("{}OpXor {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpXor {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::OpRotateLeft => println!("{}OpRotateLeft", indent_str),
-            AstNode::OpRotateRight => println!("{}OpRotateRight", indent_str),
-            AstNode::OpShiftLeft => println!("{}OpShiftLeft", indent_str),
-            AstNode::OpShiftRight => println!("{}OpShiftRight", indent_str),
-            AstNode::OpShiftRightArithmetic => println!("{}OpShiftRightArithmetic", indent_str),
+            AstNode::OpRotateLeft => writeln!(writer, "{}OpRotateLeft", indent_str).unwrap(),
+            AstNode::OpRotateRight => writeln!(writer, "{}OpRotateRight", indent_str).unwrap(),
+            AstNode::OpShiftLeft => writeln!(writer, "{}OpShiftLeft", indent_str).unwrap(),
+            AstNode::OpShiftRight => writeln!(writer, "{}OpShiftRight", indent_str).unwrap(),
+            AstNode::OpShiftRightArithmetic => writeln!(writer, "{}OpShiftRightArithmetic", indent_str).unwrap(),
             AstNode::OpAbs { right_opnd } => {
-                println!("{}OpAbs {{", indent_str);
-                println!("{}  operand:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpAbs {{", indent_str).unwrap();
+                writeln!(writer, "{}  operand:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpMinus { right_opnd } => {
-                println!("{}OpMinus {{", indent_str);
-                println!("{}  operand:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpMinus {{", indent_str).unwrap();
+                writeln!(writer, "{}  operand:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpNot { right_opnd } => {
-                println!("{}OpNot {{", indent_str);
-                println!("{}  operand:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpNot {{", indent_str).unwrap();
+                writeln!(writer, "{}  operand:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OpPlus { right_opnd } => {
-                println!("{}OpPlus {{", indent_str);
-                println!("{}  operand:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OpPlus {{", indent_str).unwrap();
+                writeln!(writer, "{}  operand:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AttributeReference {
                 prefix,
                 attribute_name,
                 expression,
             } => {
-                println!("{}AttributeReference {{", indent_str);
-                println!("{}  prefix:", indent_str);
-                self.dump_node_impl(*prefix, indent + 2);
-                println!("{}  attribute_name: {:?}", indent_str, attribute_name);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AttributeReference {{", indent_str).unwrap();
+                writeln!(writer, "{}  prefix:", indent_str).unwrap();
+                self.dump_node_impl(writer, *prefix, indent + 2);
+                writeln!(writer, "{}  attribute_name: {:?}", indent_str, attribute_name).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AndThen { left_opnd, right_opnd } => {
-                println!("{}AndThen {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AndThen {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::ConditionalExpression => println!("{}ConditionalExpression", indent_str),
+            AstNode::ConditionalExpression => writeln!(writer, "{}ConditionalExpression", indent_str).unwrap(),
             AstNode::ExplicitDereference { prefix } => {
-                println!("{}ExplicitDereference {{", indent_str);
-                println!("{}  prefix:", indent_str);
-                self.dump_node_impl(*prefix, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ExplicitDereference {{", indent_str).unwrap();
+                writeln!(writer, "{}  prefix:", indent_str).unwrap();
+                self.dump_node_impl(writer, *prefix, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FunctionCall {
                 name,
                 parameter_associations,
             } => {
-                println!("{}FunctionCall {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}FunctionCall {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !parameter_associations.is_empty() {
-                    println!("{}  parameter_associations: [", indent_str);
+                    writeln!(writer, "{}  parameter_associations: [", indent_str).unwrap();
                     for param in parameter_associations {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::In { left_opnd, right_opnd } => {
-                println!("{}In {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}In {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::IndexedComponent { prefix, expressions } => {
-                println!("{}IndexedComponent {{", indent_str);
-                println!("{}  prefix:", indent_str);
-                self.dump_node_impl(*prefix, indent + 2);
+                writeln!(writer, "{}IndexedComponent {{", indent_str).unwrap();
+                writeln!(writer, "{}  prefix:", indent_str).unwrap();
+                self.dump_node_impl(writer, *prefix, indent + 2);
                 if !expressions.is_empty() {
-                    println!("{}  expressions: [", indent_str);
+                    writeln!(writer, "{}  expressions: [", indent_str).unwrap();
                     for expr in expressions {
-                        self.dump_node_impl(*expr, indent + 2);
+                        self.dump_node_impl(writer, *expr, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::IntegerLiteral(val) => println!("{}IntegerLiteral({})", indent_str, val),
+            AstNode::IntegerLiteral(val) => writeln!(writer, "{}IntegerLiteral({})", indent_str, val).unwrap(),
             AstNode::NotIn { left_opnd, right_opnd } => {
-                println!("{}NotIn {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}NotIn {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::Null => println!("{}Null", indent_str),
+            AstNode::Null => writeln!(writer, "{}Null", indent_str).unwrap(),
             AstNode::OrElse { left_opnd, right_opnd } => {
-                println!("{}OrElse {{", indent_str);
-                println!("{}  left:", indent_str);
-                self.dump_node_impl(*left_opnd, indent + 2);
-                println!("{}  right:", indent_str);
-                self.dump_node_impl(*right_opnd, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OrElse {{", indent_str).unwrap();
+                writeln!(writer, "{}  left:", indent_str).unwrap();
+                self.dump_node_impl(writer, *left_opnd, indent + 2);
+                writeln!(writer, "{}  right:", indent_str).unwrap();
+                self.dump_node_impl(writer, *right_opnd, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProcedureCallStatement {
                 name,
                 parameter_associations,
             } => {
-                println!("{}ProcedureCallStatement {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}ProcedureCallStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !parameter_associations.is_empty() {
-                    println!("{}  parameter_associations: [", indent_str);
+                    writeln!(writer, "{}  parameter_associations: [", indent_str).unwrap();
                     for param in parameter_associations {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::QualifiedExpression {
                 subtype_mark,
                 expression,
             } => {
-                println!("{}QualifiedExpression {{", indent_str);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}QualifiedExpression {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::RaiseConstraintError => println!("{}RaiseConstraintError", indent_str),
-            AstNode::RaiseProgramError => println!("{}RaiseProgramError", indent_str),
-            AstNode::RaiseStorageError => println!("{}RaiseStorageError", indent_str),
+            AstNode::RaiseConstraintError => writeln!(writer, "{}RaiseConstraintError", indent_str).unwrap(),
+            AstNode::RaiseProgramError => writeln!(writer, "{}RaiseProgramError", indent_str).unwrap(),
+            AstNode::RaiseStorageError => writeln!(writer, "{}RaiseStorageError", indent_str).unwrap(),
             AstNode::Aggregate {
                 expressions,
                 component_associations,
                 null_record_present,
             } => {
-                println!("{}Aggregate {{", indent_str);
+                writeln!(writer, "{}Aggregate {{", indent_str).unwrap();
                 if !expressions.is_empty() {
-                    println!("{}  expressions: [", indent_str);
+                    writeln!(writer, "{}  expressions: [", indent_str).unwrap();
                     for expr in expressions {
-                        self.dump_node_impl(*expr, indent + 2);
+                        self.dump_node_impl(writer, *expr, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !component_associations.is_empty() {
-                    println!("{}  component_associations: [", indent_str);
+                    writeln!(writer, "{}  component_associations: [", indent_str).unwrap();
                     for assoc in component_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  null_record_present: {}", indent_str, null_record_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  null_record_present: {}", indent_str, null_record_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::Allocator { expression } => {
-                println!("{}Allocator {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Allocator {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ExtensionAggregate {
                 ancestor_part,
@@ -1508,106 +2433,106 @@ impl Parser {
                 component_associations,
                 null_record_present,
             } => {
-                println!("{}ExtensionAggregate {{", indent_str);
-                println!("{}  ancestor_part:", indent_str);
-                self.dump_node_impl(*ancestor_part, indent + 2);
+                writeln!(writer, "{}ExtensionAggregate {{", indent_str).unwrap();
+                writeln!(writer, "{}  ancestor_part:", indent_str).unwrap();
+                self.dump_node_impl(writer, *ancestor_part, indent + 2);
                 if !expressions.is_empty() {
-                    println!("{}  expressions: [", indent_str);
+                    writeln!(writer, "{}  expressions: [", indent_str).unwrap();
                     for expr in expressions {
-                        self.dump_node_impl(*expr, indent + 2);
+                        self.dump_node_impl(writer, *expr, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !component_associations.is_empty() {
-                    println!("{}  component_associations: [", indent_str);
+                    writeln!(writer, "{}  component_associations: [", indent_str).unwrap();
                     for assoc in component_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  null_record_present: {}", indent_str, null_record_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  null_record_present: {}", indent_str, null_record_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::Range { low_bound, high_bound } => {
-                println!("{}Range {{", indent_str);
-                println!("{}  low_bound:", indent_str);
-                self.dump_node_impl(*low_bound, indent + 2);
-                println!("{}  high_bound:", indent_str);
-                self.dump_node_impl(*high_bound, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Range {{", indent_str).unwrap();
+                writeln!(writer, "{}  low_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *low_bound, indent + 2);
+                writeln!(writer, "{}  high_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *high_bound, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::RealLiteral(val) => println!("{}RealLiteral({})", indent_str, val),
-            AstNode::Reference => println!("{}Reference", indent_str),
+            AstNode::RealLiteral(val) => writeln!(writer, "{}RealLiteral({})", indent_str, val).unwrap(),
+            AstNode::Reference => writeln!(writer, "{}Reference", indent_str).unwrap(),
             AstNode::SelectedComponent { prefix, selector_name } => {
-                println!("{}SelectedComponent {{", indent_str);
-                println!("{}  prefix:", indent_str);
-                self.dump_node_impl(*prefix, indent + 2);
-                println!("{}  selector_name:", indent_str);
-                self.dump_node_impl(*selector_name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SelectedComponent {{", indent_str).unwrap();
+                writeln!(writer, "{}  prefix:", indent_str).unwrap();
+                self.dump_node_impl(writer, *prefix, indent + 2);
+                writeln!(writer, "{}  selector_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *selector_name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::Slice { prefix, discrete_range } => {
-                println!("{}Slice {{", indent_str);
-                println!("{}  prefix:", indent_str);
-                self.dump_node_impl(*prefix, indent + 2);
-                println!("{}  discrete_range:", indent_str);
-                self.dump_node_impl(*discrete_range, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Slice {{", indent_str).unwrap();
+                writeln!(writer, "{}  prefix:", indent_str).unwrap();
+                self.dump_node_impl(writer, *prefix, indent + 2);
+                writeln!(writer, "{}  discrete_range:", indent_str).unwrap();
+                self.dump_node_impl(writer, *discrete_range, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::StringLiteral(val) => println!("{}StringLiteral({})", indent_str, val),
-            AstNode::SubprogramInfo => println!("{}SubprogramInfo", indent_str),
-            AstNode::TypeConversion => println!("{}TypeConversion", indent_str),
-            AstNode::UncheckedExpression => println!("{}UncheckedExpression", indent_str),
-            AstNode::UncheckedTypeConversion => println!("{}UncheckedTypeConversion", indent_str),
+            AstNode::StringLiteral(val) => writeln!(writer, "{}StringLiteral({})", indent_str, val).unwrap(),
+            AstNode::SubprogramInfo => writeln!(writer, "{}SubprogramInfo", indent_str).unwrap(),
+            AstNode::TypeConversion => writeln!(writer, "{}TypeConversion", indent_str).unwrap(),
+            AstNode::UncheckedExpression => writeln!(writer, "{}UncheckedExpression", indent_str).unwrap(),
+            AstNode::UncheckedTypeConversion => writeln!(writer, "{}UncheckedTypeConversion", indent_str).unwrap(),
             AstNode::SubtypeIndication {
                 subtype_mark,
                 constraint,
             } => {
-                println!("{}SubtypeIndication {{", indent_str);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
+                writeln!(writer, "{}SubtypeIndication {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
                 if !constraint.is_empty() {
-                    println!("{}  constraint:", indent_str);
-                    self.dump_node_impl(*constraint, indent + 2);
+                    writeln!(writer, "{}  constraint:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *constraint, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ComponentDeclaration {
                 defining_identifier,
                 component_definition,
                 expression,
             } => {
-                println!("{}ComponentDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  component_definition:", indent_str);
-                self.dump_node_impl(*component_definition, indent + 2);
+                writeln!(writer, "{}ComponentDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  component_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_definition, indent + 2);
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EntryDeclaration {
                 defining_identifier,
                 discrete_subtype_definition,
                 parameter_specifications,
             } => {
-                println!("{}EntryDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}EntryDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discrete_subtype_definition.is_empty() {
-                    println!("{}  discrete_subtype_definition:", indent_str);
-                    self.dump_node_impl(*discrete_subtype_definition, indent + 2);
+                    writeln!(writer, "{}  discrete_subtype_definition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *discrete_subtype_definition, indent + 2);
                 }
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for param in parameter_specifications {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FormalObjectDeclaration {
                 defining_identifier,
@@ -1615,17 +2540,17 @@ impl Parser {
                 subtype_mark,
                 expression,
             } => {
-                println!("{}FormalObjectDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  mode: {:?}", indent_str, mode);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
+                writeln!(writer, "{}FormalObjectDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  mode: {:?}", indent_str, mode).unwrap();
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FormalTypeDeclaration {
                 defining_identifier,
@@ -1633,76 +2558,78 @@ impl Parser {
                 discriminant_specifications,
                 formal_type_definition,
             } => {
-                println!("{}FormalTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!(
+                writeln!(writer, "{}FormalTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(
+                    writer,
                     "{}  unknown_discriminants_present: {}",
                     indent_str, unknown_discriminants_present
                 );
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  formal_type_definition:", indent_str);
-                self.dump_node_impl(*formal_type_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  formal_type_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *formal_type_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FullTypeDeclaration {
                 defining_identifier,
                 discriminant_specifications,
                 type_definition,
             } => {
-                println!("{}FullTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}FullTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  type_definition:", indent_str);
-                self.dump_node_impl(*type_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  type_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *type_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::IncompleteTypeDeclaration {
                 defining_identifier,
                 discriminant_specifications,
                 unknown_discriminants_present,
             } => {
-                println!("{}IncompleteTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}IncompleteTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!(
+                writeln!(
+                    writer,
                     "{}  unknown_discriminants_present: {}",
                     indent_str, unknown_discriminants_present
                 );
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::LoopParameterSpecification {
                 defining_identifier,
                 discrete_subtype_definition,
                 reverse_present,
             } => {
-                println!("{}LoopParameterSpecification {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  discrete_subtype_definition:", indent_str);
-                self.dump_node_impl(*discrete_subtype_definition, indent + 2);
-                println!("{}  reverse_present: {}", indent_str, reverse_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}LoopParameterSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  discrete_subtype_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *discrete_subtype_definition, indent + 2);
+                writeln!(writer, "{}  reverse_present: {}", indent_str, reverse_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ObjectDeclaration {
                 defining_identifier,
@@ -1711,37 +2638,37 @@ impl Parser {
                 aliased_present,
                 constant_present,
             } => {
-                println!("{}ObjectDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  object_definition:", indent_str);
-                self.dump_node_impl(*object_definition, indent + 2);
+                writeln!(writer, "{}ObjectDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  object_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *object_definition, indent + 2);
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}  aliased_present: {}", indent_str, aliased_present);
-                println!("{}  constant_present: {}", indent_str, constant_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  aliased_present: {}", indent_str, aliased_present).unwrap();
+                writeln!(writer, "{}  constant_present: {}", indent_str, constant_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProtectedTypeDeclaration {
                 defining_identifier,
                 discriminant_specifications,
                 protected_definition,
             } => {
-                println!("{}ProtectedTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}ProtectedTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  protected_definition:", indent_str);
-                self.dump_node_impl(*protected_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  protected_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *protected_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PrivateExtensionDeclaration {
                 defining_identifier,
@@ -1750,24 +2677,25 @@ impl Parser {
                 unknown_discriminants_present,
                 abstract_present,
             } => {
-                println!("{}PrivateExtensionDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}PrivateExtensionDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  subtype_indication:", indent_str);
-                self.dump_node_impl(*subtype_indication, indent + 2);
-                println!(
+                writeln!(writer, "{}  subtype_indication:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_indication, indent + 2);
+                writeln!(
+                    writer,
                     "{}  unknown_discriminants_present: {}",
                     indent_str, unknown_discriminants_present
                 );
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PrivateTypeDeclaration {
                 defining_identifier,
@@ -1777,211 +2705,212 @@ impl Parser {
                 tagged_present,
                 limited_present,
             } => {
-                println!("{}PrivateTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}PrivateTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!(
+                writeln!(
+                    writer,
                     "{}  unknown_discriminants_present: {}",
                     indent_str, unknown_discriminants_present
                 );
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}  tagged_present: {}", indent_str, tagged_present);
-                println!("{}  limited_present: {}", indent_str, limited_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}  tagged_present: {}", indent_str, tagged_present).unwrap();
+                writeln!(writer, "{}  limited_present: {}", indent_str, limited_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SubtypeDeclaration {
                 defining_identifier,
                 subtype_indication,
             } => {
-                println!("{}SubtypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  subtype_indication:", indent_str);
-                self.dump_node_impl(*subtype_indication, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SubtypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  subtype_indication:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_indication, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FunctionSpecification {
                 defining_unit_name,
                 parameter_specifications,
                 subtype_mark,
             } => {
-                println!("{}FunctionSpecification {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
+                writeln!(writer, "{}FunctionSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for param in parameter_specifications {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProcedureSpecification {
                 defining_unit_name,
                 parameter_specifications,
             } => {
-                println!("{}ProcedureSpecification {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
+                writeln!(writer, "{}ProcedureSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for param in parameter_specifications {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EntryIndexSpecification {
                 defining_identifier,
                 discrete_subtype_definition,
             } => {
-                println!("{}EntryIndexSpecification {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  discrete_subtype_definition:", indent_str);
-                self.dump_node_impl(*discrete_subtype_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}EntryIndexSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  discrete_subtype_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *discrete_subtype_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::FreezeEntity => println!("{}FreezeEntity", indent_str),
+            AstNode::FreezeEntity => writeln!(writer, "{}FreezeEntity", indent_str).unwrap(),
             AstNode::AccessFunctionDefinition {
                 parameter_specifications,
                 subtype_mark,
                 protected_present,
             } => {
-                println!("{}AccessFunctionDefinition {{", indent_str);
+                writeln!(writer, "{}AccessFunctionDefinition {{", indent_str).unwrap();
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for param in parameter_specifications {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}  protected_present: {}", indent_str, protected_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}  protected_present: {}", indent_str, protected_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AccessProcedureDefinition {
                 parameter_specifications,
                 protected_present,
             } => {
-                println!("{}AccessProcedureDefinition {{", indent_str);
+                writeln!(writer, "{}AccessProcedureDefinition {{", indent_str).unwrap();
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for param in parameter_specifications {
-                        self.dump_node_impl(*param, indent + 2);
+                        self.dump_node_impl(writer, *param, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  protected_present: {}", indent_str, protected_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  protected_present: {}", indent_str, protected_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TaskTypeDeclaration {
                 defining_identifier,
                 discriminant_specifications,
                 task_definition,
             } => {
-                println!("{}TaskTypeDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}TaskTypeDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !discriminant_specifications.is_empty() {
-                    println!("{}  discriminant_specifications: [", indent_str);
+                    writeln!(writer, "{}  discriminant_specifications: [", indent_str).unwrap();
                     for spec in discriminant_specifications {
-                        self.dump_node_impl(*spec, indent + 2);
+                        self.dump_node_impl(writer, *spec, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  task_definition:", indent_str);
-                self.dump_node_impl(*task_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  task_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *task_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PackageBodyStub { defining_identifier } => {
-                println!("{}PackageBodyStub {{ defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}PackageBodyStub {{ defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProtectedBodyStub { defining_identifier } => {
-                println!("{}ProtectedBodyStub {{ defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ProtectedBodyStub {{ defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SubprogramBodyStub { specification } => {
-                println!("{}SubprogramBodyStub {{ specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SubprogramBodyStub {{ specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TaskBodyStub { defining_identifier } => {
-                println!("{}TaskBodyStub {{ defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}TaskBodyStub {{ defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FunctionInstantiation {
                 defining_unit_name,
                 name,
                 generic_associations,
             } => {
-                println!("{}FunctionInstantiation {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}FunctionInstantiation {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !generic_associations.is_empty() {
-                    println!("{}  generic_associations: [", indent_str);
+                    writeln!(writer, "{}  generic_associations: [", indent_str).unwrap();
                     for assoc in generic_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PackageInstantiation {
                 defining_unit_name,
                 name,
                 generic_associations,
             } => {
-                println!("{}PackageInstantiation {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}PackageInstantiation {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !generic_associations.is_empty() {
-                    println!("{}  generic_associations: [", indent_str);
+                    writeln!(writer, "{}  generic_associations: [", indent_str).unwrap();
                     for assoc in generic_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProcedureInstantiation {
                 defining_unit_name,
                 name,
                 generic_associations,
             } => {
-                println!("{}ProcedureInstantiation {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}ProcedureInstantiation {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !generic_associations.is_empty() {
-                    println!("{}  generic_associations: [", indent_str);
+                    writeln!(writer, "{}  generic_associations: [", indent_str).unwrap();
                     for assoc in generic_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PackageBody {
                 defining_unit_name,
@@ -1989,20 +2918,20 @@ impl Parser {
                 handled_statement_sequence,
                 bad_is_detected,
             } => {
-                println!("{}PackageBody {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
+                writeln!(writer, "{}PackageBody {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for decl in declarations {
-                        self.dump_node_impl(*decl, indent + 2);
+                        self.dump_node_impl(writer, *decl, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}  bad_is_detected: {}", indent_str, bad_is_detected);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(writer, "{}  bad_is_detected: {}", indent_str, bad_is_detected).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SubprogramBody {
                 specification,
@@ -2010,36 +2939,36 @@ impl Parser {
                 handled_statement_sequence,
                 bad_is_detected,
             } => {
-                println!("{}SubprogramBody {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
+                writeln!(writer, "{}SubprogramBody {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for decl in declarations {
-                        self.dump_node_impl(*decl, indent + 2);
+                        self.dump_node_impl(writer, *decl, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}  bad_is_detected: {}", indent_str, bad_is_detected);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(writer, "{}  bad_is_detected: {}", indent_str, bad_is_detected).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProtectedBody {
                 defining_identifier,
                 declarations,
             } => {
-                println!("{}ProtectedBody {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}ProtectedBody {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for d in declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TaskBody {
                 defining_identifier,
@@ -2047,207 +2976,207 @@ impl Parser {
                 handled_statement_sequence,
                 bad_is_detected,
             } => {
-                println!("{}TaskBody {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
+                writeln!(writer, "{}TaskBody {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for d in declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}  bad_is_detected: {}", indent_str, bad_is_detected);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(writer, "{}  bad_is_detected: {}", indent_str, bad_is_detected).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::ImplicitLabelDeclaration => println!("{}ImplicitLabelDeclaration", indent_str),
+            AstNode::ImplicitLabelDeclaration => writeln!(writer, "{}ImplicitLabelDeclaration", indent_str).unwrap(),
             AstNode::PackageDeclaration { specification } => {
-                println!("{}PackageDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}PackageDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SingleTaskDeclaration {
                 defining_identifier,
                 task_definition,
             } => {
-                println!("{}SingleTaskDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  task_definition:", indent_str);
-                self.dump_node_impl(*task_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SingleTaskDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  task_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *task_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SubprogramDeclaration { specification } => {
-                println!("{}SubprogramDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SubprogramDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::UsePackageClause { names } => {
-                println!("{}UsePackageClause {{", indent_str);
+                writeln!(writer, "{}UsePackageClause {{", indent_str).unwrap();
                 if !names.is_empty() {
-                    println!("{}  names: [", indent_str);
+                    writeln!(writer, "{}  names: [", indent_str).unwrap();
                     for n in names {
-                        self.dump_node_impl(*n, indent + 2);
+                        self.dump_node_impl(writer, *n, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::GenericPackageDeclaration {
                 specification,
                 generic_formal_declarations,
             } => {
-                println!("{}GenericPackageDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
+                writeln!(writer, "{}GenericPackageDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
                 if !generic_formal_declarations.is_empty() {
-                    println!("{}  generic_formal_declarations: [", indent_str);
+                    writeln!(writer, "{}  generic_formal_declarations: [", indent_str).unwrap();
                     for decl in generic_formal_declarations {
-                        self.dump_node_impl(*decl, indent + 2);
+                        self.dump_node_impl(writer, *decl, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::GenericSubprogramDeclaration {
                 specification,
                 generic_formal_declarations,
             } => {
-                println!("{}GenericSubprogramDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
+                writeln!(writer, "{}GenericSubprogramDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
                 if !generic_formal_declarations.is_empty() {
-                    println!("{}  generic_formal_declarations: [", indent_str);
+                    writeln!(writer, "{}  generic_formal_declarations: [", indent_str).unwrap();
                     for decl in generic_formal_declarations {
-                        self.dump_node_impl(*decl, indent + 2);
+                        self.dump_node_impl(writer, *decl, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ConstrainedArrayDefinition {
                 discrete_subtype_definitions,
                 component_definition,
             } => {
-                println!("{}ConstrainedArrayDefinition {{", indent_str);
+                writeln!(writer, "{}ConstrainedArrayDefinition {{", indent_str).unwrap();
                 if !discrete_subtype_definitions.is_empty() {
-                    println!("{}  discrete_subtype_definitions: [", indent_str);
+                    writeln!(writer, "{}  discrete_subtype_definitions: [", indent_str).unwrap();
                     for def in discrete_subtype_definitions {
-                        self.dump_node_impl(*def, indent + 2);
+                        self.dump_node_impl(writer, *def, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  component_definition:", indent_str);
-                self.dump_node_impl(*component_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  component_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::UnconstrainedArrayDefinition {
                 subtype_marks,
                 component_definition,
             } => {
-                println!("{}UnconstrainedArrayDefinition {{", indent_str);
+                writeln!(writer, "{}UnconstrainedArrayDefinition {{", indent_str).unwrap();
                 if !subtype_marks.is_empty() {
-                    println!("{}  subtype_marks: [", indent_str);
+                    writeln!(writer, "{}  subtype_marks: [", indent_str).unwrap();
                     for mark in subtype_marks {
-                        self.dump_node_impl(*mark, indent + 2);
+                        self.dump_node_impl(writer, *mark, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  component_definition:", indent_str);
-                self.dump_node_impl(*component_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  component_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ExceptionRenamingDeclaration {
                 defining_identifier,
                 name,
             } => {
-                println!("{}ExceptionRenamingDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ExceptionRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ObjectRenamingDeclaration {
                 defining_identifier,
                 subtype_mark,
                 name,
             } => {
-                println!("{}ObjectRenamingDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ObjectRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::PackageRenamingDeclaration {
                 defining_unit_name,
                 name,
             } => {
-                println!("{}PackageRenamingDeclaration {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}PackageRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SubprogramRenamingDeclaration { name, specification } => {
-                println!("{}SubprogramRenamingDeclaration {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SubprogramRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::GenericFunctionRenamingDeclaration {
                 defining_unit_name,
                 name,
             } => {
-                println!("{}GenericFunctionRenamingDeclaration {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}GenericFunctionRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::GenericPackageRenamingDeclaration {
                 defining_unit_name,
                 name,
             } => {
-                println!("{}GenericPackageRenamingDeclaration {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}GenericPackageRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::GenericProcedureRenamingDeclaration {
                 defining_unit_name,
                 name,
             } => {
-                println!("{}GenericProcedureRenamingDeclaration {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}GenericProcedureRenamingDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AbortStatement { names } => {
-                println!("{}AbortStatement {{", indent_str);
+                writeln!(writer, "{}AbortStatement {{", indent_str).unwrap();
                 if !names.is_empty() {
-                    println!("{}  names: [", indent_str);
+                    writeln!(writer, "{}  names: [", indent_str).unwrap();
                     for n in names {
-                        self.dump_node_impl(*n, indent + 2);
+                        self.dump_node_impl(writer, *n, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AcceptStatement {
                 entry_direct_name,
@@ -2255,42 +3184,42 @@ impl Parser {
                 entry_index,
                 handled_statement_sequence,
             } => {
-                println!("{}AcceptStatement {{", indent_str);
-                println!("{}  entry_direct_name:", indent_str);
-                self.dump_node_impl(*entry_direct_name, indent + 2);
+                writeln!(writer, "{}AcceptStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  entry_direct_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *entry_direct_name, indent + 2);
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for p in parameter_specifications {
-                        self.dump_node_impl(*p, indent + 2);
+                        self.dump_node_impl(writer, *p, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !entry_index.is_empty() {
-                    println!("{}  entry_index:", indent_str);
-                    self.dump_node_impl(*entry_index, indent + 2);
+                    writeln!(writer, "{}  entry_index:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *entry_index, indent + 2);
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AssignmentStatement { name, expression } => {
-                println!("{}AssignmentStatement {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AssignmentStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AsynchronousSelect {
                 triggering_alternative,
                 abortable_part,
             } => {
-                println!("{}AsynchronousSelect {{", indent_str);
-                println!("{}  triggering_alternative:", indent_str);
-                self.dump_node_impl(*triggering_alternative, indent + 2);
-                println!("{}  abortable_part:", indent_str);
-                self.dump_node_impl(*abortable_part, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AsynchronousSelect {{", indent_str).unwrap();
+                writeln!(writer, "{}  triggering_alternative:", indent_str).unwrap();
+                self.dump_node_impl(writer, *triggering_alternative, indent + 2);
+                writeln!(writer, "{}  abortable_part:", indent_str).unwrap();
+                self.dump_node_impl(writer, *abortable_part, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::BlockStatement {
                 identifier,
@@ -2299,79 +3228,84 @@ impl Parser {
                 has_created_identifier,
                 bad_is_detected,
             } => {
-                println!("{}BlockStatement {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
+                writeln!(writer, "{}BlockStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for d in declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}  has_created_identifier: {}", indent_str, has_created_identifier);
-                println!("{}  bad_is_detected: {}", indent_str, bad_is_detected);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(
+                    writer,
+                    "{}  has_created_identifier: {}",
+                    indent_str, has_created_identifier
+                )
+                .unwrap();
+                writeln!(writer, "{}  bad_is_detected: {}", indent_str, bad_is_detected).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::CaseStatement {
                 expression,
                 alternatives,
             } => {
-                println!("{}CaseStatement {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
+                writeln!(writer, "{}CaseStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
                 if !alternatives.is_empty() {
-                    println!("{}  alternatives: [", indent_str);
+                    writeln!(writer, "{}  alternatives: [", indent_str).unwrap();
                     for alt in alternatives {
-                        self.dump_node_impl(*alt, indent + 2);
+                        self.dump_node_impl(writer, *alt, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::CodeStatement { expression } => {
-                println!("{}CodeStatement {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}CodeStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ConditionalEntryCall {
                 entry_call_alternative,
                 else_statements,
             } => {
-                println!("{}ConditionalEntryCall {{", indent_str);
-                println!("{}  entry_call_alternative:", indent_str);
-                self.dump_node_impl(*entry_call_alternative, indent + 2);
+                writeln!(writer, "{}ConditionalEntryCall {{", indent_str).unwrap();
+                writeln!(writer, "{}  entry_call_alternative:", indent_str).unwrap();
+                self.dump_node_impl(writer, *entry_call_alternative, indent + 2);
                 if !else_statements.is_empty() {
-                    println!("{}  else_statements: [", indent_str);
+                    writeln!(writer, "{}  else_statements: [", indent_str).unwrap();
                     for s in else_statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DelayRelativeStatement { expression } => {
-                println!("{}DelayRelativeStatement {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DelayRelativeStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DelayUntilStatement { expression } => {
-                println!("{}DelayUntilStatement {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DelayUntilStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::EntryCallStatement => println!("{}EntryCallStatement", indent_str),
-            AstNode::FreeStatement => println!("{}FreeStatement", indent_str),
+            AstNode::EntryCallStatement => writeln!(writer, "{}EntryCallStatement", indent_str).unwrap(),
+            AstNode::FreeStatement => writeln!(writer, "{}FreeStatement", indent_str).unwrap(),
             AstNode::GotoStatement { name } => {
-                println!("{}GotoStatement {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}GotoStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::LoopStatement {
                 identifier,
@@ -2379,90 +3313,95 @@ impl Parser {
                 statements,
                 has_created_identifier,
             } => {
-                println!("{}LoopStatement {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
+                writeln!(writer, "{}LoopStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
                 if !iteration_scheme.is_empty() {
-                    println!("{}  iteration_scheme:", indent_str);
-                    self.dump_node_impl(*iteration_scheme, indent + 2);
+                    writeln!(writer, "{}  iteration_scheme:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *iteration_scheme, indent + 2);
                 }
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  has_created_identifier: {}", indent_str, has_created_identifier);
-                println!("{}}}", indent_str);
+                writeln!(
+                    writer,
+                    "{}  has_created_identifier: {}",
+                    indent_str, has_created_identifier
+                )
+                .unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::NullStatement => println!("{}NullStatement", indent_str),
+            AstNode::NullStatement => writeln!(writer, "{}NullStatement", indent_str).unwrap(),
             AstNode::RaiseStatement { name } => {
-                println!("{}RaiseStatement {{", indent_str);
+                writeln!(writer, "{}RaiseStatement {{", indent_str).unwrap();
                 if !name.is_empty() {
-                    println!("{}  name:", indent_str);
-                    self.dump_node_impl(*name, indent + 2);
+                    writeln!(writer, "{}  name:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *name, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::RequeueStatement { name, abort_present } => {
-                println!("{}RequeueStatement {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  abort_present: {}", indent_str, abort_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}RequeueStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  abort_present: {}", indent_str, abort_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ReturnStatement { expression } => {
-                println!("{}ReturnStatement {{", indent_str);
+                writeln!(writer, "{}ReturnStatement {{", indent_str).unwrap();
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SelectiveAccept {
                 selective_alternatives,
                 else_statements,
             } => {
-                println!("{}SelectiveAccept {{", indent_str);
+                writeln!(writer, "{}SelectiveAccept {{", indent_str).unwrap();
                 if !selective_alternatives.is_empty() {
-                    println!("{}  selective_alternatives: [", indent_str);
+                    writeln!(writer, "{}  selective_alternatives: [", indent_str).unwrap();
                     for alt in selective_alternatives {
-                        self.dump_node_impl(*alt, indent + 2);
+                        self.dump_node_impl(writer, *alt, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !else_statements.is_empty() {
-                    println!("{}  else_statements: [", indent_str);
+                    writeln!(writer, "{}  else_statements: [", indent_str).unwrap();
                     for s in else_statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TimedEntryCall {
                 entry_call_alternative,
                 delay_alternative,
             } => {
-                println!("{}TimedEntryCall {{", indent_str);
-                println!("{}  entry_call_alternative:", indent_str);
-                self.dump_node_impl(*entry_call_alternative, indent + 2);
-                println!("{}  delay_alternative:", indent_str);
-                self.dump_node_impl(*delay_alternative, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}TimedEntryCall {{", indent_str).unwrap();
+                writeln!(writer, "{}  entry_call_alternative:", indent_str).unwrap();
+                self.dump_node_impl(writer, *entry_call_alternative, indent + 2);
+                writeln!(writer, "{}  delay_alternative:", indent_str).unwrap();
+                self.dump_node_impl(writer, *delay_alternative, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ExitStatement { name, condition } => {
-                println!("{}ExitStatement {{", indent_str);
+                writeln!(writer, "{}ExitStatement {{", indent_str).unwrap();
                 if !name.is_empty() {
-                    println!("{}  name:", indent_str);
-                    self.dump_node_impl(*name, indent + 2);
+                    writeln!(writer, "{}  name:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *name, indent + 2);
                 }
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::IfStatement {
                 condition,
@@ -2470,191 +3409,191 @@ impl Parser {
                 elsif_parts,
                 else_statements,
             } => {
-                println!("{}IfStatement {{", indent_str);
-                println!("{}  condition:", indent_str);
-                self.dump_node_impl(*condition, indent + 2);
+                writeln!(writer, "{}IfStatement {{", indent_str).unwrap();
+                writeln!(writer, "{}  condition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *condition, indent + 2);
                 if !then_statements.is_empty() {
-                    println!("{}  then_statements: [", indent_str);
+                    writeln!(writer, "{}  then_statements: [", indent_str).unwrap();
                     for s in then_statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !elsif_parts.is_empty() {
-                    println!("{}  elsif_parts: [", indent_str);
+                    writeln!(writer, "{}  elsif_parts: [", indent_str).unwrap();
                     for p in elsif_parts {
-                        self.dump_node_impl(*p, indent + 2);
+                        self.dump_node_impl(writer, *p, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !else_statements.is_empty() {
-                    println!("{}  else_statements: [", indent_str);
+                    writeln!(writer, "{}  else_statements: [", indent_str).unwrap();
                     for s in else_statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AcceptAlternative {
                 accept_statement,
                 statements,
                 condition,
             } => {
-                println!("{}AcceptAlternative {{", indent_str);
-                println!("{}  accept_statement:", indent_str);
-                self.dump_node_impl(*accept_statement, indent + 2);
+                writeln!(writer, "{}AcceptAlternative {{", indent_str).unwrap();
+                writeln!(writer, "{}  accept_statement:", indent_str).unwrap();
+                self.dump_node_impl(writer, *accept_statement, indent + 2);
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DelayAlternative {
                 delay_statement,
                 statements,
                 condition,
             } => {
-                println!("{}DelayAlternative {{", indent_str);
-                println!("{}  delay_statement:", indent_str);
-                self.dump_node_impl(*delay_statement, indent + 2);
+                writeln!(writer, "{}DelayAlternative {{", indent_str).unwrap();
+                writeln!(writer, "{}  delay_statement:", indent_str).unwrap();
+                self.dump_node_impl(writer, *delay_statement, indent + 2);
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ElsifPart {
                 condition,
                 then_statements,
             } => {
-                println!("{}ElsifPart {{", indent_str);
-                println!("{}  condition:", indent_str);
-                self.dump_node_impl(*condition, indent + 2);
+                writeln!(writer, "{}ElsifPart {{", indent_str).unwrap();
+                writeln!(writer, "{}  condition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *condition, indent + 2);
                 if !then_statements.is_empty() {
-                    println!("{}  then_statements: [", indent_str);
+                    writeln!(writer, "{}  then_statements: [", indent_str).unwrap();
                     for s in then_statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EntryBodyFormalPart {
                 entry_index_specification,
                 parameter_specifications,
                 condition,
             } => {
-                println!("{}EntryBodyFormalPart {{", indent_str);
+                writeln!(writer, "{}EntryBodyFormalPart {{", indent_str).unwrap();
                 if !entry_index_specification.is_empty() {
-                    println!("{}  entry_index_specification:", indent_str);
-                    self.dump_node_impl(*entry_index_specification, indent + 2);
+                    writeln!(writer, "{}  entry_index_specification:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *entry_index_specification, indent + 2);
                 }
                 if !parameter_specifications.is_empty() {
-                    println!("{}  parameter_specifications: [", indent_str);
+                    writeln!(writer, "{}  parameter_specifications: [", indent_str).unwrap();
                     for p in parameter_specifications {
-                        self.dump_node_impl(*p, indent + 2);
+                        self.dump_node_impl(writer, *p, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::IterationScheme {
                 condition,
                 loop_parameter_specification,
             } => {
-                println!("{}IterationScheme {{", indent_str);
+                writeln!(writer, "{}IterationScheme {{", indent_str).unwrap();
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
                 if !loop_parameter_specification.is_empty() {
-                    println!("{}  loop_parameter_specification:", indent_str);
-                    self.dump_node_impl(*loop_parameter_specification, indent + 2);
+                    writeln!(writer, "{}  loop_parameter_specification:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *loop_parameter_specification, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TerminateAlternative { condition } => {
-                println!("{}TerminateAlternative {{", indent_str);
+                writeln!(writer, "{}TerminateAlternative {{", indent_str).unwrap();
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AbortablePart { statements } => {
-                println!("{}AbortablePart {{", indent_str);
+                writeln!(writer, "{}AbortablePart {{", indent_str).unwrap();
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AbstractSubprogramDeclaration { specification } => {
-                println!("{}AbstractSubprogramDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AbstractSubprogramDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AccessDefinition { subtype_mark } => {
-                println!("{}AccessDefinition {{", indent_str);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AccessDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::AccessToObjectDefinition {
                 subtype_indication,
                 all_present,
                 constant_present,
             } => {
-                println!("{}AccessToObjectDefinition {{", indent_str);
-                println!("{}  subtype_indication:", indent_str);
-                self.dump_node_impl(*subtype_indication, indent + 2);
-                println!("{}  all_present: {}", indent_str, all_present);
-                println!("{}  constant_present: {}", indent_str, constant_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}AccessToObjectDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_indication:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_indication, indent + 2);
+                writeln!(writer, "{}  all_present: {}", indent_str, all_present).unwrap();
+                writeln!(writer, "{}  constant_present: {}", indent_str, constant_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::CaseStatementAlternative {
                 discrete_choices,
                 statements,
             } => {
-                println!("{}CaseStatementAlternative {{", indent_str);
+                writeln!(writer, "{}CaseStatementAlternative {{", indent_str).unwrap();
                 if !discrete_choices.is_empty() {
-                    println!("{}  discrete_choices: [", indent_str);
+                    writeln!(writer, "{}  discrete_choices: [", indent_str).unwrap();
                     for c in discrete_choices {
-                        self.dump_node_impl(*c, indent + 2);
+                        self.dump_node_impl(writer, *c, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::CompilationUnit {
                 context_items,
@@ -2662,179 +3601,179 @@ impl Parser {
                 aux_decls_node,
                 private_present,
             } => {
-                println!("{}CompilationUnit {{", indent_str);
+                writeln!(writer, "{}CompilationUnit {{", indent_str).unwrap();
                 if !context_items.is_empty() {
-                    println!("{}  context_items: [", indent_str);
+                    writeln!(writer, "{}  context_items: [", indent_str).unwrap();
                     for item in context_items {
-                        self.dump_node_impl(*item, indent + 2);
+                        self.dump_node_impl(writer, *item, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  unit:", indent_str);
-                self.dump_node_impl(*unit, indent + 2);
+                writeln!(writer, "{}  unit:", indent_str).unwrap();
+                self.dump_node_impl(writer, *unit, indent + 2);
                 if !aux_decls_node.is_empty() {
-                    println!("{}  aux_decls_node:", indent_str);
-                    self.dump_node_impl(*aux_decls_node, indent + 2);
+                    writeln!(writer, "{}  aux_decls_node:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *aux_decls_node, indent + 2);
                 }
-                println!("{}  private_present: {}", indent_str, private_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  private_present: {}", indent_str, private_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::CompilationUnitAux => println!("{}CompilationUnitAux", indent_str),
+            AstNode::CompilationUnitAux => writeln!(writer, "{}CompilationUnitAux", indent_str).unwrap(),
             AstNode::ComponentAssociation { choices, expression } => {
-                println!("{}ComponentAssociation {{", indent_str);
+                writeln!(writer, "{}ComponentAssociation {{", indent_str).unwrap();
                 if !choices.is_empty() {
-                    println!("{}  choices: [", indent_str);
+                    writeln!(writer, "{}  choices: [", indent_str).unwrap();
                     for c in choices {
-                        self.dump_node_impl(*c, indent + 2);
+                        self.dump_node_impl(writer, *c, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ComponentDefinition {
                 subtype_indication,
                 aliased_present,
             } => {
-                println!("{}ComponentDefinition {{", indent_str);
-                println!("{}  subtype_indication:", indent_str);
-                self.dump_node_impl(*subtype_indication, indent + 2);
-                println!("{}  aliased_present: {}", indent_str, aliased_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ComponentDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_indication:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_indication, indent + 2);
+                writeln!(writer, "{}  aliased_present: {}", indent_str, aliased_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ComponentList {
                 component_items,
                 variant_part,
                 null_present,
             } => {
-                println!("{}ComponentList {{", indent_str);
+                writeln!(writer, "{}ComponentList {{", indent_str).unwrap();
                 if !component_items.is_empty() {
-                    println!("{}  component_items: [", indent_str);
+                    writeln!(writer, "{}  component_items: [", indent_str).unwrap();
                     for item in component_items {
-                        self.dump_node_impl(*item, indent + 2);
+                        self.dump_node_impl(writer, *item, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !variant_part.is_empty() {
-                    println!("{}  variant_part:", indent_str);
-                    self.dump_node_impl(*variant_part, indent + 2);
+                    writeln!(writer, "{}  variant_part:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *variant_part, indent + 2);
                 }
-                println!("{}  null_present: {}", indent_str, null_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  null_present: {}", indent_str, null_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DerivedTypeDefinition {
                 subtype_indication,
                 record_extension_part,
                 abstract_present,
             } => {
-                println!("{}DerivedTypeDefinition {{", indent_str);
-                println!("{}  subtype_indication:", indent_str);
-                self.dump_node_impl(*subtype_indication, indent + 2);
+                writeln!(writer, "{}DerivedTypeDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_indication:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_indication, indent + 2);
                 if !record_extension_part.is_empty() {
-                    println!("{}  record_extension_part:", indent_str);
-                    self.dump_node_impl(*record_extension_part, indent + 2);
+                    writeln!(writer, "{}  record_extension_part:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *record_extension_part, indent + 2);
                 }
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DecimalFixedPointDefinition {
                 delta_expression,
                 digits_expression,
                 real_range_specification,
             } => {
-                println!("{}DecimalFixedPointDefinition {{", indent_str);
-                println!("{}  delta_expression:", indent_str);
-                self.dump_node_impl(*delta_expression, indent + 2);
-                println!("{}  digits_expression:", indent_str);
-                self.dump_node_impl(*digits_expression, indent + 2);
-                println!("{}  real_range_specification:", indent_str);
-                self.dump_node_impl(*real_range_specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DecimalFixedPointDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  delta_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *delta_expression, indent + 2);
+                writeln!(writer, "{}  digits_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *digits_expression, indent + 2);
+                writeln!(writer, "{}  real_range_specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *real_range_specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DefiningProgramUnitName {
                 name,
                 defining_identifier,
             } => {
-                println!("{}DefiningProgramUnitName {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DefiningProgramUnitName {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DeltaConstraint {
                 delta_expression,
                 range_constraint,
             } => {
-                println!("{}DeltaConstraint {{", indent_str);
-                println!("{}  delta_expression:", indent_str);
-                self.dump_node_impl(*delta_expression, indent + 2);
-                println!("{}  range_constraint:", indent_str);
-                self.dump_node_impl(*range_constraint, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DeltaConstraint {{", indent_str).unwrap();
+                writeln!(writer, "{}  delta_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *delta_expression, indent + 2);
+                writeln!(writer, "{}  range_constraint:", indent_str).unwrap();
+                self.dump_node_impl(writer, *range_constraint, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::Designator { name, identifier } => {
-                println!("{}Designator {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Designator {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DigitsConstraint {
                 digits_expression,
                 range_constraint,
             } => {
-                println!("{}DigitsConstraint {{", indent_str);
-                println!("{}  digits_expression:", indent_str);
-                self.dump_node_impl(*digits_expression, indent + 2);
-                println!("{}  range_constraint:", indent_str);
-                self.dump_node_impl(*range_constraint, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}DigitsConstraint {{", indent_str).unwrap();
+                writeln!(writer, "{}  digits_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *digits_expression, indent + 2);
+                writeln!(writer, "{}  range_constraint:", indent_str).unwrap();
+                self.dump_node_impl(writer, *range_constraint, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DiscriminantAssociation {
                 selector_names,
                 expression,
             } => {
-                println!("{}DiscriminantAssociation {{", indent_str);
+                writeln!(writer, "{}DiscriminantAssociation {{", indent_str).unwrap();
                 if !selector_names.is_empty() {
-                    println!("{}  selector_names: [", indent_str);
+                    writeln!(writer, "{}  selector_names: [", indent_str).unwrap();
                     for n in selector_names {
-                        self.dump_node_impl(*n, indent + 2);
+                        self.dump_node_impl(writer, *n, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::DiscriminantSpecification {
                 defining_identifier,
                 discriminant_type,
                 expression,
             } => {
-                println!("{}DiscriminantSpecification {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  discriminant_type:", indent_str);
-                self.dump_node_impl(*discriminant_type, indent + 2);
+                writeln!(writer, "{}DiscriminantSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  discriminant_type:", indent_str).unwrap();
+                self.dump_node_impl(writer, *discriminant_type, indent + 2);
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EnumerationTypeDefinition { literals } => {
-                println!("{}EnumerationTypeDefinition {{", indent_str);
+                writeln!(writer, "{}EnumerationTypeDefinition {{", indent_str).unwrap();
                 if !literals.is_empty() {
-                    println!("{}  literals: [", indent_str);
+                    writeln!(writer, "{}  literals: [", indent_str).unwrap();
                     for lit in literals {
-                        self.dump_node_impl(*lit, indent + 2);
+                        self.dump_node_impl(writer, *lit, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EntryBody {
                 defining_identifier,
@@ -2844,321 +3783,333 @@ impl Parser {
                 handled_statement_sequence,
                 bad_is_detected,
             } => {
-                println!("{}EntryBody {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  entry_body_formal_part:", indent_str);
-                self.dump_node_impl(*entry_body_formal_part, indent + 2);
+                writeln!(writer, "{}EntryBody {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  entry_body_formal_part:", indent_str).unwrap();
+                self.dump_node_impl(writer, *entry_body_formal_part, indent + 2);
                 if !condition.is_empty() {
-                    println!("{}  condition:", indent_str);
-                    self.dump_node_impl(*condition, indent + 2);
+                    writeln!(writer, "{}  condition:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *condition, indent + 2);
                 }
                 if !declarations.is_empty() {
-                    println!("{}  declarations: [", indent_str);
+                    writeln!(writer, "{}  declarations: [", indent_str).unwrap();
                     for d in declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  handled_statement_sequence:", indent_str);
-                self.dump_node_impl(*handled_statement_sequence, indent + 2);
-                println!("{}  bad_is_detected: {}", indent_str, bad_is_detected);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  handled_statement_sequence:", indent_str).unwrap();
+                self.dump_node_impl(writer, *handled_statement_sequence, indent + 2);
+                writeln!(writer, "{}  bad_is_detected: {}", indent_str, bad_is_detected).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::EntryCallAlternative {
                 entry_call_statement,
                 statements,
             } => {
-                println!("{}EntryCallAlternative {{", indent_str);
-                println!("{}  entry_call_statement:", indent_str);
-                self.dump_node_impl(*entry_call_statement, indent + 2);
+                writeln!(writer, "{}EntryCallAlternative {{", indent_str).unwrap();
+                writeln!(writer, "{}  entry_call_statement:", indent_str).unwrap();
+                self.dump_node_impl(writer, *entry_call_statement, indent + 2);
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ExceptionDeclaration { defining_identifier } => {
-                println!("{}ExceptionDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ExceptionDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ExceptionHandler {
                 exception_choices,
                 choice_parameter,
                 statements,
             } => {
-                println!("{}ExceptionHandler {{", indent_str);
+                writeln!(writer, "{}ExceptionHandler {{", indent_str).unwrap();
                 if !exception_choices.is_empty() {
-                    println!("{}  exception_choices: [", indent_str);
+                    writeln!(writer, "{}  exception_choices: [", indent_str).unwrap();
                     for c in exception_choices {
-                        self.dump_node_impl(*c, indent + 2);
+                        self.dump_node_impl(writer, *c, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !choice_parameter.is_empty() {
-                    println!("{}  choice_parameter:", indent_str);
-                    self.dump_node_impl(*choice_parameter, indent + 2);
+                    writeln!(writer, "{}  choice_parameter:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *choice_parameter, indent + 2);
                 }
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FloatingPointDefinition {
                 digits_expression,
                 real_range_specification,
             } => {
-                println!("{}FloatingPointDefinition {{", indent_str);
-                println!("{}  digits_expression:", indent_str);
-                self.dump_node_impl(*digits_expression, indent + 2);
-                println!("{}  real_range_specification:", indent_str);
-                self.dump_node_impl(*real_range_specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}FloatingPointDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  digits_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *digits_expression, indent + 2);
+                writeln!(writer, "{}  real_range_specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *real_range_specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FormalSubprogramDeclaration {
                 specification,
                 default_name,
                 box_present,
             } => {
-                println!("{}FormalSubprogramDeclaration {{", indent_str);
-                println!("{}  specification:", indent_str);
-                self.dump_node_impl(*specification, indent + 2);
+                writeln!(writer, "{}FormalSubprogramDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *specification, indent + 2);
                 if !default_name.is_empty() {
-                    println!("{}  default_name:", indent_str);
-                    self.dump_node_impl(*default_name, indent + 2);
+                    writeln!(writer, "{}  default_name:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *default_name, indent + 2);
                 }
-                println!("{}  box_present: {}", indent_str, box_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  box_present: {}", indent_str, box_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::FormalDecimalFixedPointDefinition => println!("{}FormalDecimalFixedPointDefinition", indent_str),
+            AstNode::FormalDecimalFixedPointDefinition => {
+                writeln!(writer, "{}FormalDecimalFixedPointDefinition", indent_str).unwrap()
+            }
             AstNode::FormalDerivedTypeDefinition {
                 subtype_mark,
                 abstract_present,
                 private_present,
             } => {
-                println!("{}FormalDerivedTypeDefinition {{", indent_str);
-                println!("{}  subtype_mark:", indent_str);
-                self.dump_node_impl(*subtype_mark, indent + 2);
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}  private_present: {}", indent_str, private_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}FormalDerivedTypeDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  subtype_mark:", indent_str).unwrap();
+                self.dump_node_impl(writer, *subtype_mark, indent + 2);
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}  private_present: {}", indent_str, private_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::FormalDiscreteTypeDefinition => println!("{}FormalDiscreteTypeDefinition", indent_str),
-            AstNode::FormalFloatingPointDefinition => println!("{}FormalFloatingPointDefinition", indent_str),
-            AstNode::FormalModularTypeDefinition => println!("{}FormalModularTypeDefinition", indent_str),
-            AstNode::FormalOrdinaryFixedPointDefinition => println!("{}FormalOrdinaryFixedPointDefinition", indent_str),
+            AstNode::FormalDiscreteTypeDefinition => {
+                writeln!(writer, "{}FormalDiscreteTypeDefinition", indent_str).unwrap()
+            }
+            AstNode::FormalFloatingPointDefinition => {
+                writeln!(writer, "{}FormalFloatingPointDefinition", indent_str).unwrap()
+            }
+            AstNode::FormalModularTypeDefinition => {
+                writeln!(writer, "{}FormalModularTypeDefinition", indent_str).unwrap()
+            }
+            AstNode::FormalOrdinaryFixedPointDefinition => {
+                writeln!(writer, "{}FormalOrdinaryFixedPointDefinition", indent_str).unwrap()
+            }
             AstNode::FormalPackageDeclaration {
                 defining_identifier,
                 name,
                 generic_associations,
                 box_present,
             } => {
-                println!("{}FormalPackageDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}FormalPackageDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !generic_associations.is_empty() {
-                    println!("{}  generic_associations: [", indent_str);
+                    writeln!(writer, "{}  generic_associations: [", indent_str).unwrap();
                     for assoc in generic_associations {
-                        self.dump_node_impl(*assoc, indent + 2);
+                        self.dump_node_impl(writer, *assoc, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  box_present: {}", indent_str, box_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  box_present: {}", indent_str, box_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::FormalPrivateTypeDefinition {
                 abstract_present,
                 tagged_present,
                 limited_present,
             } => {
-                println!("{}FormalPrivateTypeDefinition {{", indent_str);
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}  tagged_present: {}", indent_str, tagged_present);
-                println!("{}  limited_present: {}", indent_str, limited_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}FormalPrivateTypeDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}  tagged_present: {}", indent_str, tagged_present).unwrap();
+                writeln!(writer, "{}  limited_present: {}", indent_str, limited_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::FormalSignedIntegerTypeDefinition => println!("{}FormalSignedIntegerTypeDefinition", indent_str),
+            AstNode::FormalSignedIntegerTypeDefinition => {
+                writeln!(writer, "{}FormalSignedIntegerTypeDefinition", indent_str).unwrap()
+            }
             AstNode::GenericAssociation {
                 selector_name,
                 explicit_generic_actual_parameter,
             } => {
-                println!("{}GenericAssociation {{", indent_str);
+                writeln!(writer, "{}GenericAssociation {{", indent_str).unwrap();
                 if !selector_name.is_empty() {
-                    println!("{}  selector_name:", indent_str);
-                    self.dump_node_impl(*selector_name, indent + 2);
+                    writeln!(writer, "{}  selector_name:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *selector_name, indent + 2);
                 }
-                println!("{}  explicit_generic_actual_parameter:", indent_str);
-                self.dump_node_impl(*explicit_generic_actual_parameter, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  explicit_generic_actual_parameter:", indent_str).unwrap();
+                self.dump_node_impl(writer, *explicit_generic_actual_parameter, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::HandledSequenceOfStatements {
                 statements,
                 exception_handlers,
             } => {
-                println!("{}HandledSequenceOfStatements {{", indent_str);
+                writeln!(writer, "{}HandledSequenceOfStatements {{", indent_str).unwrap();
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !exception_handlers.is_empty() {
-                    println!("{}  exception_handlers: [", indent_str);
+                    writeln!(writer, "{}  exception_handlers: [", indent_str).unwrap();
                     for h in exception_handlers {
-                        self.dump_node_impl(*h, indent + 2);
+                        self.dump_node_impl(writer, *h, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::IndexOrDiscriminantConstraint { constraints } => {
-                println!("{}IndexOrDiscriminantConstraint {{", indent_str);
+                writeln!(writer, "{}IndexOrDiscriminantConstraint {{", indent_str).unwrap();
                 if !constraints.is_empty() {
-                    println!("{}  constraints: [", indent_str);
+                    writeln!(writer, "{}  constraints: [", indent_str).unwrap();
                     for c in constraints {
-                        self.dump_node_impl(*c, indent + 2);
+                        self.dump_node_impl(writer, *c, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::ItypeReference => println!("{}ItypeReference", indent_str),
+            AstNode::ItypeReference => writeln!(writer, "{}ItypeReference", indent_str).unwrap(),
             AstNode::Label { identifier } => {
-                println!("{}Label {{", indent_str);
-                println!("{}  identifier:", indent_str);
-                self.dump_node_impl(*identifier, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Label {{", indent_str).unwrap();
+                writeln!(writer, "{}  identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *identifier, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ModularTypeDefinition { expression } => {
-                println!("{}ModularTypeDefinition {{", indent_str);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}ModularTypeDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::NumberDeclaration {
                 defining_identifier,
                 expression,
             } => {
-                println!("{}NumberDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  expression:", indent_str);
-                self.dump_node_impl(*expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}NumberDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::OrdinaryFixedPointDefinition {
                 delta_expression,
                 real_range_specification,
             } => {
-                println!("{}OrdinaryFixedPointDefinition {{", indent_str);
-                println!("{}  delta_expression:", indent_str);
-                self.dump_node_impl(*delta_expression, indent + 2);
-                println!("{}  real_range_specification:", indent_str);
-                self.dump_node_impl(*real_range_specification, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}OrdinaryFixedPointDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  delta_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *delta_expression, indent + 2);
+                writeln!(writer, "{}  real_range_specification:", indent_str).unwrap();
+                self.dump_node_impl(writer, *real_range_specification, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::OthersChoice => println!("{}OthersChoice", indent_str),
+            AstNode::OthersChoice => writeln!(writer, "{}OthersChoice", indent_str).unwrap(),
             AstNode::PackageSpecification {
                 defining_unit_name,
                 visible_declarations,
                 private_declarations,
             } => {
-                println!("{}PackageSpecification {{", indent_str);
-                println!("{}  defining_unit_name:", indent_str);
-                self.dump_node_impl(*defining_unit_name, indent + 2);
+                writeln!(writer, "{}PackageSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_unit_name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_unit_name, indent + 2);
                 if !visible_declarations.is_empty() {
-                    println!("{}  visible_declarations: [", indent_str);
+                    writeln!(writer, "{}  visible_declarations: [", indent_str).unwrap();
                     for d in visible_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !private_declarations.is_empty() {
-                    println!("{}  private_declarations: [", indent_str);
+                    writeln!(writer, "{}  private_declarations: [", indent_str).unwrap();
                     for d in private_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ParameterAssociation {
                 selector_name,
                 explicit_actual_parameter,
             } => {
-                println!("{}ParameterAssociation {{", indent_str);
+                writeln!(writer, "{}ParameterAssociation {{", indent_str).unwrap();
                 if !selector_name.is_empty() {
-                    println!("{}  selector_name:", indent_str);
-                    self.dump_node_impl(*selector_name, indent + 2);
+                    writeln!(writer, "{}  selector_name:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *selector_name, indent + 2);
                 }
-                println!("{}  explicit_actual_parameter:", indent_str);
-                self.dump_node_impl(*explicit_actual_parameter, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  explicit_actual_parameter:", indent_str).unwrap();
+                self.dump_node_impl(writer, *explicit_actual_parameter, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ParameterSpecification {
-                defining_identifer,
+                defining_identifier,
                 parameter_type,
                 mode,
                 expression,
             } => {
-                println!("{}ParameterSpecification {{", indent_str);
-                println!("{}  defining_identifer:", indent_str);
-                self.dump_node_impl(*defining_identifer, indent + 2);
-                println!("{}  parameter_type:", indent_str);
-                self.dump_node_impl(*parameter_type, indent + 2);
-                println!("{}  mode: {:?}", indent_str, mode);
+                writeln!(writer, "{}ParameterSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  parameter_type:", indent_str).unwrap();
+                self.dump_node_impl(writer, *parameter_type, indent + 2);
+                writeln!(writer, "{}  mode: {:?}", indent_str, mode).unwrap();
                 if !expression.is_empty() {
-                    println!("{}  expression:", indent_str);
-                    self.dump_node_impl(*expression, indent + 2);
+                    writeln!(writer, "{}  expression:", indent_str).unwrap();
+                    self.dump_node_impl(writer, *expression, indent + 2);
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::ProtectedDefinition {
                 visible_declarations,
                 private_declarations,
             } => {
-                println!("{}ProtectedDefinition {{", indent_str);
+                writeln!(writer, "{}ProtectedDefinition {{", indent_str).unwrap();
                 if !visible_declarations.is_empty() {
-                    println!("{}  visible_declarations: [", indent_str);
+                    writeln!(writer, "{}  visible_declarations: [", indent_str).unwrap();
                     for d in visible_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !private_declarations.is_empty() {
-                    println!("{}  private_declarations: [", indent_str);
+                    writeln!(writer, "{}  private_declarations: [", indent_str).unwrap();
                     for d in private_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::RangeConstraint { range_expression } => {
-                println!("{}RangeConstraint {{", indent_str);
-                println!("{}  range_expression:", indent_str);
-                self.dump_node_impl(*range_expression, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}RangeConstraint {{", indent_str).unwrap();
+                writeln!(writer, "{}  range_expression:", indent_str).unwrap();
+                self.dump_node_impl(writer, *range_expression, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::RealRangeSpecification { low_bound, high_bound } => {
-                println!("{}RealRangeSpecification {{", indent_str);
-                println!("{}  low_bound:", indent_str);
-                self.dump_node_impl(*low_bound, indent + 2);
-                println!("{}  high_bound:", indent_str);
-                self.dump_node_impl(*high_bound, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}RealRangeSpecification {{", indent_str).unwrap();
+                writeln!(writer, "{}  low_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *low_bound, indent + 2);
+                writeln!(writer, "{}  high_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *high_bound, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::RecordDefinition {
                 component_list,
@@ -3167,128 +4118,130 @@ impl Parser {
                 tagged_present,
                 limited_present,
             } => {
-                println!("{}RecordDefinition {{", indent_str);
-                println!("{}  component_list:", indent_str);
-                self.dump_node_impl(*component_list, indent + 2);
-                println!("{}  null_present: {}", indent_str, null_present);
-                println!("{}  abstract_present: {}", indent_str, abstract_present);
-                println!("{}  tagged_present: {}", indent_str, tagged_present);
-                println!("{}  limited_present: {}", indent_str, limited_present);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}RecordDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  component_list:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_list, indent + 2);
+                writeln!(writer, "{}  null_present: {}", indent_str, null_present).unwrap();
+                writeln!(writer, "{}  abstract_present: {}", indent_str, abstract_present).unwrap();
+                writeln!(writer, "{}  tagged_present: {}", indent_str, tagged_present).unwrap();
+                writeln!(writer, "{}  limited_present: {}", indent_str, limited_present).unwrap();
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SignedIntegerTypeDefinition { low_bound, high_bound } => {
-                println!("{}SignedIntegerTypeDefinition {{", indent_str);
-                println!("{}  low_bound:", indent_str);
-                self.dump_node_impl(*low_bound, indent + 2);
-                println!("{}  high_bound:", indent_str);
-                self.dump_node_impl(*high_bound, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SignedIntegerTypeDefinition {{", indent_str).unwrap();
+                writeln!(writer, "{}  low_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *low_bound, indent + 2);
+                writeln!(writer, "{}  high_bound:", indent_str).unwrap();
+                self.dump_node_impl(writer, *high_bound, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::SingleProtectedDeclaration {
                 defining_identifier,
                 protected_definition,
             } => {
-                println!("{}SingleProtectedDeclaration {{", indent_str);
-                println!("{}  defining_identifier:", indent_str);
-                self.dump_node_impl(*defining_identifier, indent + 2);
-                println!("{}  protected_definition:", indent_str);
-                self.dump_node_impl(*protected_definition, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}SingleProtectedDeclaration {{", indent_str).unwrap();
+                writeln!(writer, "{}  defining_identifier:", indent_str).unwrap();
+                self.dump_node_impl(writer, *defining_identifier, indent + 2);
+                writeln!(writer, "{}  protected_definition:", indent_str).unwrap();
+                self.dump_node_impl(writer, *protected_definition, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::Subunit { name, proper_body } => {
-                println!("{}Subunit {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}  proper_body:", indent_str);
-                self.dump_node_impl(*proper_body, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}Subunit {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}  proper_body:", indent_str).unwrap();
+                self.dump_node_impl(writer, *proper_body, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TaskDefinition {
                 visible_declarations,
                 private_declarations,
             } => {
-                println!("{}TaskDefinition {{", indent_str);
+                writeln!(writer, "{}TaskDefinition {{", indent_str).unwrap();
                 if !visible_declarations.is_empty() {
-                    println!("{}  visible_declarations: [", indent_str);
+                    writeln!(writer, "{}  visible_declarations: [", indent_str).unwrap();
                     for d in visible_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
                 if !private_declarations.is_empty() {
-                    println!("{}  private_declarations: [", indent_str);
+                    writeln!(writer, "{}  private_declarations: [", indent_str).unwrap();
                     for d in private_declarations {
-                        self.dump_node_impl(*d, indent + 2);
+                        self.dump_node_impl(writer, *d, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::TriggeringAlternative {
                 triggering_statement,
                 statements,
             } => {
-                println!("{}TriggeringAlternative {{", indent_str);
-                println!("{}  triggering_statement:", indent_str);
-                self.dump_node_impl(*triggering_statement, indent + 2);
+                writeln!(writer, "{}TriggeringAlternative {{", indent_str).unwrap();
+                writeln!(writer, "{}  triggering_statement:", indent_str).unwrap();
+                self.dump_node_impl(writer, *triggering_statement, indent + 2);
                 if !statements.is_empty() {
-                    println!("{}  statements: [", indent_str);
+                    writeln!(writer, "{}  statements: [", indent_str).unwrap();
                     for s in statements {
-                        self.dump_node_impl(*s, indent + 2);
+                        self.dump_node_impl(writer, *s, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::UseTypeClause { subtype_marks } => {
-                println!("{}UseTypeClause {{", indent_str);
+                writeln!(writer, "{}UseTypeClause {{", indent_str).unwrap();
                 if !subtype_marks.is_empty() {
-                    println!("{}  subtype_marks: [", indent_str);
+                    writeln!(writer, "{}  subtype_marks: [", indent_str).unwrap();
                     for mark in subtype_marks {
-                        self.dump_node_impl(*mark, indent + 2);
+                        self.dump_node_impl(writer, *mark, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::ValidateUncheckedConversion => println!("{}ValidateUncheckedConversion", indent_str),
+            AstNode::ValidateUncheckedConversion => {
+                writeln!(writer, "{}ValidateUncheckedConversion", indent_str).unwrap()
+            }
             AstNode::Variant {
                 discrete_choices,
                 component_list,
             } => {
-                println!("{}Variant {{", indent_str);
+                writeln!(writer, "{}Variant {{", indent_str).unwrap();
                 if !discrete_choices.is_empty() {
-                    println!("{}  discrete_choices: [", indent_str);
+                    writeln!(writer, "{}  discrete_choices: [", indent_str).unwrap();
                     for c in discrete_choices {
-                        self.dump_node_impl(*c, indent + 2);
+                        self.dump_node_impl(writer, *c, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}  component_list:", indent_str);
-                self.dump_node_impl(*component_list, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}  component_list:", indent_str).unwrap();
+                self.dump_node_impl(writer, *component_list, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::VariantPart { name, variants } => {
-                println!("{}VariantPart {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
+                writeln!(writer, "{}VariantPart {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
                 if !variants.is_empty() {
-                    println!("{}  variants: [", indent_str);
+                    writeln!(writer, "{}  variants: [", indent_str).unwrap();
                     for v in variants {
-                        self.dump_node_impl(*v, indent + 2);
+                        self.dump_node_impl(writer, *v, indent + 2);
                     }
-                    println!("{}  ]", indent_str);
+                    writeln!(writer, "{}  ]", indent_str).unwrap();
                 }
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
             AstNode::WithClause { name } => {
-                println!("{}WithClause {{", indent_str);
-                println!("{}  name:", indent_str);
-                self.dump_node_impl(*name, indent + 2);
-                println!("{}}}", indent_str);
+                writeln!(writer, "{}WithClause {{", indent_str).unwrap();
+                writeln!(writer, "{}  name:", indent_str).unwrap();
+                self.dump_node_impl(writer, *name, indent + 2);
+                writeln!(writer, "{}}}", indent_str).unwrap();
             }
-            AstNode::WithTypeClause => println!("{}WithTypeClause", indent_str),
-            AstNode::UnusedAtEnd => println!("{}UnusedAtEnd", indent_str),
+            AstNode::WithTypeClause => writeln!(writer, "{}WithTypeClause", indent_str).unwrap(),
+            AstNode::UnusedAtEnd => writeln!(writer, "{}UnusedAtEnd", indent_str).unwrap(),
         }
     }
 }

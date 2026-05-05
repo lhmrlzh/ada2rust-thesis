@@ -80,13 +80,13 @@ impl Parser {
             s.scan(); // 跳过 PACKAGE
 
             if matches!(s.get_token(), Token::Type) {
-                eprintln!("TYPE not allowed here");
+                s.error_msg("TYPE not allowed here".to_string());
                 s.scan(); // 跳过 TYPE
             }
 
             if matches!(s.get_token(), Token::Body) || pf_flags == PfRec::PBOD {
                 if !pf_flags.pbod {
-                    eprintln!("package body cannot appear here!");
+                    s.error_msg("package body cannot appear here!".to_string());
                 }
 
                 s.t_body(); // 检查 BODY
@@ -96,7 +96,7 @@ impl Parser {
 
                 if s.separate_present() {
                     if !pf_flags.stub {
-                        eprintln!("body stub cannot appear here!");
+                        s.error_msg("body stub cannot appear here!".to_string());
                     }
 
                     s.scan(); // 跳过 SEPARATE
@@ -143,7 +143,7 @@ impl Parser {
                 if matches!(s.get_token(), Token::Renames) {
                     s.scope_stack.pop(); // 在错误抛出前放弃栈顶
                     if !pf_flags.rnam {
-                        eprintln!("renaming declaration cannot appear here!");
+                        s.error_msg("renaming declaration cannot appear here!".to_string());
                     }
 
                     s.scan(); // 跳过 RENAMES
@@ -164,7 +164,7 @@ impl Parser {
 
                     if matches!(s.get_token(), Token::New) {
                         if !pf_flags.gins {
-                            eprintln!("generic instantiation cannot appear here!");
+                            s.error_msg("generic instantiation cannot appear here!".to_string());
                         }
 
                         s.scan(); // 跳过 NEW
@@ -189,7 +189,7 @@ impl Parser {
                             private_declarations = s.basic_declarative_items();
 
                             while matches!(s.get_token(), Token::Private) {
-                                eprintln!("only one private part allowed per package");
+                                s.error_msg("only one private part allowed per package".to_string());
                                 s.scan(); // 跳过 PRIVATE
                                 private_declarations.extend(s.basic_declarative_items());
                             }
@@ -205,7 +205,7 @@ impl Parser {
                         );
 
                         if matches!(s.get_token(), Token::Begin) {
-                            eprintln!("begin block not allowed in package spec");
+                            s.error_msg("begin block not allowed in package spec".to_string());
                             s.scan(); // 跳过 BEGIN
                             s.scope_exec(|s| {
                                 let _junk = s.sequence_of_statements(SSRec::NONE);

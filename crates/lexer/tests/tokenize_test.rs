@@ -35,10 +35,7 @@ fn scan_test() {
             continue;
         }
 
-        let file_stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("output");
+        let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
         let out_path = output_dir.join(format!("{}.out", file_stem));
         let out_file = match File::create(&out_path) {
             Ok(f) => f,

@@ -280,7 +280,7 @@ impl Parser {
     pub fn pragmas_misplaced(&mut self) {
         self.scope_exec(|s| {
             while matches!(s.get_token(), Token::Pragma) {
-                eprintln!("pragma not allowed here");
+                s.error_msg("pragma not allowed here".to_string());
                 let _junk = s.pragma(); // 扫描出垃圾节点
             }
             s.scope_clean_up(); // 清理当前上下文

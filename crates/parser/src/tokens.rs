@@ -30,25 +30,25 @@ impl Parser {
             Token::Semicolon => {
                 self.scan();
                 if self.get_token().kind() == t {
-                    eprintln!("extra \";\" ignored");
+                    self.error_msg("extra \";\" ignored".to_string());
                     self.scan();
                 } else {
-                    eprintln!("{}", message);
+                    self.error_msg(format!("{}", message));
                 }
             }
             Token::Comma => {
                 self.scan();
                 if self.get_token().kind() == t {
-                    eprintln!("extra \",\" ignored");
+                    self.error_msg("extra \",\" ignored".to_string());
                     self.scan();
                 } else {
-                    eprintln!("{}", message);
+                    self.error_msg(format!("{}", message));
                 }
             }
             _ => match p {
-                Position::SC => eprintln!("{}", message),
-                Position::BC => eprintln!("{}", message),
-                Position::AP => eprintln!("{}", message),
+                Position::SC => self.error_msg(format!("{}", message)),
+                Position::BC => self.error_msg(format!("{}", message)),
+                Position::AP => self.error_msg(format!("{}", message)),
             },
         }
     }
@@ -69,15 +69,15 @@ impl Parser {
         match self.get_token() {
             Token::Arrow => self.scan(),
             Token::Then => {
-                eprintln!("missing \"=>\"");
+                self.error_msg("missing \"=>\"".to_string());
                 self.scan();
             }
             Token::ColonEqual => {
-                eprintln!("\":=\" should be \"=>\"");
+                self.error_msg("\":=\" should be \"=>\"".to_string());
                 self.scan();
             }
             _ => {
-                eprintln!("missing \"=>\"");
+                self.error_msg("missing \"=>\"".to_string());
             }
         }
     }
@@ -97,7 +97,7 @@ impl Parser {
         if matches!(self.get_token(), Token::Box) {
             self.scan();
         } else {
-            eprintln!("missing \"<>\"");
+            self.error_msg("missing \"<>\"".to_string());
         }
     }
 
@@ -106,7 +106,7 @@ impl Parser {
         if matches!(self.get_token(), Token::Colon) {
             self.scan();
         } else {
-            eprintln!("missing \":\"");
+            self.error_msg("missing \":\"".to_string());
         }
     }
 
@@ -114,19 +114,19 @@ impl Parser {
         match self.get_token() {
             Token::ColonEqual => self.scan(),
             Token::Equal => {
-                eprintln!("\"=\" should be \":=\"");
+                self.error_msg("\"=\" should be \":=\"".to_string());
                 self.scan();
             }
             Token::Colon => {
-                eprintln!("\":\" should be \":=\"");
+                self.error_msg("\":\" should be \":=\"".to_string());
                 self.scan();
             }
             Token::Is => {
-                eprintln!("IS should be \":=\"");
+                self.error_msg("IS should be \":=\"".to_string());
                 self.scan();
             }
             _ => {
-                eprintln!("missing \":=\"");
+                self.error_msg("missing \":=\"".to_string());
             }
         }
     }
@@ -142,7 +142,7 @@ impl Parser {
             if matches!(self.get_token(), Token::Comma) {
                 self.scan();
             } else {
-                eprintln!("missing \",\"");
+                self.error_msg("missing \",\"".to_string());
             }
         }
 
@@ -156,7 +156,7 @@ impl Parser {
         if matches!(self.get_token(), Token::DotDot) {
             self.scan();
         } else {
-            eprintln!("missing \"..\"");
+            self.error_msg("missing \"..\"".to_string());
         }
     }
 
@@ -170,7 +170,7 @@ impl Parser {
         if matches!(self.get_token(), Token::GreaterGreater) {
             self.scan(); // 跳过 >>
         } else {
-            eprintln!("missing \">>\"");
+            self.error_msg("missing \">>\"".to_string());
         }
     }
 
@@ -179,10 +179,10 @@ impl Parser {
         if matches!(token, Token::Identifier(_)) {
             self.scan();
         } else if token.is_token_class_literal() {
-            eprintln!("identifier expected");
+            self.error_msg("identifier expected".to_string());
             self.scan();
         } else {
-            eprintln!("identifier expected");
+            self.error_msg("identifier expected".to_string());
         }
     }
 
@@ -198,7 +198,7 @@ impl Parser {
                 self.ignore(TokenKind::Semicolon);
             }
             Token::Arrow | Token::Of | Token::Equal => {
-                eprintln!("missing IS");
+                self.error_msg("missing IS".to_string());
                 self.scan(); // 跳过本应是 IS 的符号
             }
             _ => {
@@ -206,7 +206,7 @@ impl Parser {
             }
         }
         while matches!(self.get_token(), Token::Is) {
-            eprintln!("extra IS ignored");
+            self.error_msg("extra IS ignored".to_string());
             self.scan();
         }
     }
@@ -216,14 +216,14 @@ impl Parser {
         if matches!(self.get_token(), Token::LeftParen) {
             self.scan();
         } else {
-            eprintln!("missing \"(\"");
+            self.error_msg("missing \"(\"".to_string());
         }
     }
 
     #[inline]
     pub fn t_loop(&mut self) {
         if matches!(self.get_token(), Token::Do) {
-            eprintln!("LOOP expected");
+            self.error_msg("LOOP expected".to_string());
             self.scan();
         } else {
             self.check_token(TokenKind::Loop, Position::AP);
@@ -270,7 +270,7 @@ impl Parser {
         if matches!(self.get_token(), Token::RightParen) {
             self.scan();
         } else {
-            eprintln!("missing \")\"");
+            self.error_msg("missing \".to_string())\"".to_string());
         }
     }
 
@@ -280,23 +280,23 @@ impl Parser {
                 self.scan();
 
                 if matches!(self.get_token(), Token::Semicolon) {
-                    eprintln!("extra \";\" ignored");
+                    self.error_msg("extra \";\" ignored".to_string());
                     self.scan();
                 }
                 return;
             }
             Token::Colon => {
-                eprintln!("\":\" should be \";\"");
+                self.error_msg("\":\" should be \";\"".to_string());
                 self.scan();
                 return;
             }
             Token::Comma => {
-                eprintln!("\",\" should be \";\"");
+                self.error_msg("\",\" should be \";\"".to_string());
                 self.scan();
                 return;
             }
             Token::Dot => {
-                eprintln!("\".\" should be \";\"");
+                self.error_msg("\".\" should be \";\"".to_string());
                 self.scan();
                 return;
             }
@@ -310,7 +310,7 @@ impl Parser {
 
         match self.get_token() {
             Token::VerticalBar => {
-                eprintln!("unexpected occurrence of \"|\", did you mean \"OR\"?");
+                self.error_msg("unexpected occurrence of \"|\", did you mean \"OR\"?".to_string());
                 self.resync_past_semicolon();
                 return;
             }
@@ -326,7 +326,7 @@ impl Parser {
             }
             _ => {}
         }
-        eprintln!("missing \";\"");
+        self.error_msg("missing \";\"".to_string());
     }
 
     #[inline]
@@ -447,7 +447,7 @@ impl Parser {
         if matches!(self.get_token(), Token::Return) {
             self.scan(); // 跳过 RETURN
         } else {
-            eprintln!("missing RETURN");
+            self.error_msg("missing RETURN".to_string());
             let scan_state = self.save_scan_state();
 
             loop {

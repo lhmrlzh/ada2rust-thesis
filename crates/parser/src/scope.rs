@@ -45,6 +45,7 @@ impl Default for Scope {
     }
 }
 
+#[derive(Debug)]
 pub struct ScopeStack {
     scopes: Vec<Scope>,
     size: usize,
